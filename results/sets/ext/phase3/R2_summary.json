@@ -1,0 +1,251 @@
+{
+ "label": "R2",
+ "by_kind": {
+  "cold": {
+   "n": 15931,
+   "mean_intensity_error": -2.272,
+   "hit_rate": 0.457,
+   "capture_ratio": -0.51
+  },
+  "heat": {
+   "n": 39099,
+   "mean_intensity_error": -2.331,
+   "hit_rate": 0.507,
+   "capture_ratio": -0.261
+  },
+  "wind": {
+   "n": 9925,
+   "mean_intensity_error": -3.362,
+   "hit_rate": 0.282,
+   "capture_ratio": -1.834
+  }
+ },
+ "by_kind_start": {
+  "cold": {
+   "1": {
+    "n": 3889,
+    "mean_intensity_error": -1.196,
+    "hit_rate": 0.61,
+    "capture_ratio": 0.209
+   },
+   "3": {
+    "n": 4014,
+    "mean_intensity_error": -1.662,
+    "hit_rate": 0.465,
+    "capture_ratio": -0.107
+   },
+   "5": {
+    "n": 4014,
+    "mean_intensity_error": -2.375,
+    "hit_rate": 0.463,
+    "capture_ratio": -0.582
+   },
+   "7": {
+    "n": 4014,
+    "mean_intensity_error": -3.821,
+    "hit_rate": 0.295,
+    "capture_ratio": -1.545
+   }
+  },
+  "heat": {
+   "1": {
+    "n": 9299,
+    "mean_intensity_error": -0.894,
+    "hit_rate": 0.711,
+    "capture_ratio": 0.519
+   },
+   "3": {
+    "n": 9932,
+    "mean_intensity_error": -1.557,
+    "hit_rate": 0.594,
+    "capture_ratio": 0.156
+   },
+   "5": {
+    "n": 9934,
+    "mean_intensity_error": -2.538,
+    "hit_rate": 0.441,
+    "capture_ratio": -0.376
+   },
+   "7": {
+    "n": 9934,
+    "mean_intensity_error": -4.244,
+    "hit_rate": 0.294,
+    "capture_ratio": -1.301
+   }
+  },
+  "wind": {
+   "1": {
+    "n": 2428,
+    "mean_intensity_error": -1.263,
+    "hit_rate": 0.477,
+    "capture_ratio": -0.056
+   },
+   "3": {
+    "n": 2499,
+    "mean_intensity_error": -2.2,
+    "hit_rate": 0.313,
+    "capture_ratio": -0.859
+   },
+   "5": {
+    "n": 2499,
+    "mean_intensity_error": -3.923,
+    "hit_rate": 0.218,
+    "capture_ratio": -2.315
+   },
+   "7": {
+    "n": 2499,
+    "mean_intensity_error": -6.003,
+    "hit_rate": 0.126,
+    "capture_ratio": -4.072
+   }
+  }
+ },
+ "by_kind_shattering": {
+  "cold": {
+   "ordinary": {
+    "n": 228,
+    "mean_intensity_error": -4.669,
+    "hit_rate": 0.092,
+    "capture_ratio": -2.573
+   },
+   "record-shattering": {
+    "n": 15703,
+    "mean_intensity_error": -2.237,
+    "hit_rate": 0.462,
+    "capture_ratio": -0.485
+   }
+  },
+  "heat": {
+   "ordinary": {
+    "n": 580,
+    "mean_intensity_error": -1.026,
+    "hit_rate": 0.509,
+    "capture_ratio": 0.206
+   },
+   "record-shattering": {
+    "n": 38519,
+    "mean_intensity_error": -2.351,
+    "hit_rate": 0.507,
+    "capture_ratio": -0.266
+   }
+  },
+  "wind": {
+   "ordinary": {
+    "n": 404,
+    "mean_intensity_error": -3.749,
+    "hit_rate": 0.173,
+    "capture_ratio": -2.725
+   },
+   "record-shattering": {
+    "n": 9521,
+    "mean_intensity_error": -3.346,
+    "hit_rate": 0.287,
+    "capture_ratio": -1.802
+   }
+  }
+ },
+ "by_regime": {
+  "asia_siberia-R0": {
+   "n": 6979,
+   "mean_intensity_error": -2.604,
+   "hit_rate": 0.486,
+   "capture_ratio": -0.202
+  },
+  "asia_siberia-R1": {
+   "n": 7648,
+   "mean_intensity_error": -2.44,
+   "hit_rate": 0.468,
+   "capture_ratio": -0.615
+  },
+  "asia_siberia-R2": {
+   "n": 6040,
+   "mean_intensity_error": -2.273,
+   "hit_rate": 0.404,
+   "capture_ratio": -0.601
+  },
+  "australia-R0": {
+   "n": 632,
+   "mean_intensity_error": -0.406,
+   "hit_rate": 0.753,
+   "capture_ratio": 0.708
+  },
+  "australia-R1": {
+   "n": 572,
+   "mean_intensity_error": -2.342,
+   "hit_rate": 0.392,
+   "capture_ratio": -0.974
+  },
+  "australia-R2": {
+   "n": 716,
+   "mean_intensity_error": -1.954,
+   "hit_rate": 0.366,
+   "capture_ratio": -1.548
+  },
+  "euro_atlantic-R0": {
+   "n": 340,
+   "mean_intensity_error": -7.913,
+   "hit_rate": 0.112,
+   "capture_ratio": -3.227
+  },
+  "euro_atlantic-R1": {
+   "n": 1572,
+   "mean_intensity_error": -3.302,
+   "hit_rate": 0.438,
+   "capture_ratio": -0.888
+  },
+  "euro_atlantic-R2": {
+   "n": 824,
+   "mean_intensity_error": -2.107,
+   "hit_rate": 0.466,
+   "capture_ratio": -0.222
+  },
+  "middle_east-R2": {
+   "n": 708,
+   "mean_intensity_error": -2.864,
+   "hit_rate": 0.387,
+   "capture_ratio": -1.342
+  },
+  "none": {
+   "n": 3060,
+   "mean_intensity_error": -2.187,
+   "hit_rate": 0.334,
+   "capture_ratio": -0.66
+  },
+  "north_america-R0": {
+   "n": 8441,
+   "mean_intensity_error": -2.251,
+   "hit_rate": 0.566,
+   "capture_ratio": 0.014
+  },
+  "north_america-R1": {
+   "n": 10120,
+   "mean_intensity_error": -3.08,
+   "hit_rate": 0.43,
+   "capture_ratio": -0.785
+  },
+  "north_america-R2": {
+   "n": 6444,
+   "mean_intensity_error": -3.803,
+   "hit_rate": 0.382,
+   "capture_ratio": -1.236
+  },
+  "south_america-R0": {
+   "n": 7020,
+   "mean_intensity_error": -1.019,
+   "hit_rate": 0.535,
+   "capture_ratio": 0.026
+  },
+  "south_america-R1": {
+   "n": 940,
+   "mean_intensity_error": -1.978,
+   "hit_rate": 0.279,
+   "capture_ratio": -0.425
+  },
+  "south_america-R2": {
+   "n": 2899,
+   "mean_intensity_error": -1.766,
+   "hit_rate": 0.52,
+   "capture_ratio": -0.111
+  }
+ }
+}
