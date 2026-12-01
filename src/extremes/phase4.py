@@ -49,8 +49,14 @@ def plan(cases: pd.DataFrame | None = None, years=YEARS) -> pd.DataFrame:
     return p
 
 
-def hindcast_path(event_id: str, init):
-    return HINDCASTS / event_id / f"{pd.Timestamp(init):%Y%m%d%H}.nc"
+def hindcast_dir(model: str = "R0"):
+    """Hindcasts of the original model (R0) in hindcasts/, of a fine-tuned run in
+    hindcasts_<model>/ (Phase 8: TailQM refitted on R1's own past forecasts)."""
+    return HINDCASTS if model == "R0" else OUT / f"hindcasts_{model}"
+
+
+def hindcast_path(event_id: str, init, model: str = "R0"):
+    return hindcast_dir(model) / event_id / f"{pd.Timestamp(init):%Y%m%d%H}.nc"
 
 
 def truth_path(event_id: str):

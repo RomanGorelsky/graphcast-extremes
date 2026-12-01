@@ -18,10 +18,15 @@ hindcasts H and ERA5 truth O as Phase 4 (starts within +-7 days of F's calendar 
                    distribution; beyond the outermost levels the last shift is kept
                    (constant extrapolation of Qo - Qh), so a record-breaking forecast
                    can move beyond anything seen in training.
-  TailQM(F)      = F + w(Ph(F)) (QM(F) - F): only in the tails. w = 0 between the 15th
-                   and 85th percentile, rising linearly to 1 at the 5th / 95th. For 2 m
-                   temperature both tails are corrected (heat and cold records), for wind
-                   only the upper tail.
+  TailQM(F)      = F + w(Ph(F)) (QM(F) - F): only in the tails. With the default bands
+                   w = 0 between the 15th and 85th percentile, rising linearly to 1 at
+                   the 5th / 95th. For 2 m temperature both tails are corrected (heat and
+                   cold records), for wind only the upper tail.
+
+Phase 8: the tail bands are parameters (upper_band = (start, full), lower_band =
+(start, full)), and the work is split into mapping() (the fit: mapped value and
+quantile level, done once) and blend() (the weights: cheap), so one fit serves a
+whole sweep of bands. correct() with the default bands gives exactly the Phase 7 result.
 """
 from __future__ import annotations
 
@@ -77,12 +82,18 @@ def pool_neighbours(a: np.ndarray, radius: int = 1) -> np.ndarray:
     return np.concatenate(parts, 0)
 
 
-def tail_weight(p: np.ndarray, upper: bool = True, lower: bool = True) -> np.ndarray:
+def tail_weight(p: np.ndarray, upper: bool = True, lower: bool = True,
+                upper_band: tuple = UPPER, lower_band: tuple = LOWER) -> np.ndarray:
+    """Weight of the quantile mapping at quantile level p: 0 in the middle, rising
+    linearly to 1 from band[0] to band[1] (upper tail: band[0] < band[1]; lower tail:
+    band[0] > band[1])."""
     w = np.zeros_like(p, dtype=float)
     if upper:
-        w = np.maximum(w, np.clip((p - UPPER[0]) / (UPPER[1] - UPPER[0]), 0, 1))
+        a, b = upper_band
+        w = np.maximum(w, np.clip((p - a) / (b - a), 0, 1))
     if lower:
-        w = np.maximum(w, np.clip((LOWER[0] - p) / (LOWER[0] - LOWER[1]), 0, 1))
+        a, b = lower_band
+        w = np.maximum(w, np.clip((a - p) / (a - b), 0, 1))
     return w
 
 
@@ -100,21 +111,37 @@ def fit(H: np.ndarray, O: np.ndarray, radius: int = 1):
     return Qh, Qo, n
 
 
-def correct(F: np.ndarray, H: np.ndarray, O: np.ndarray, steps_per_day: int = 4, radius: int = 1,
-            upper: bool = True, lower: bool = True) -> dict:
-    """F (K, Y, X); H, O (J, K, Y, X) -> {"QM": ..., "TailQM": ...}, each (K, Y, X).
+def mapping(F: np.ndarray, H: np.ndarray, O: np.ndarray, steps_per_day: int = 4, radius: int = 1) -> dict:
+    """The fit, done once: F (K, Y, X); H, O (J, K, Y, X) ->
+    {"mapped": QM(F), "level": quantile level of F among the hindcasts,
+     "good": enough training values (bool)}, each (K, Y, X).
     Lead steps are grouped by day (steps 1-4 = day 1, ...)."""
     K = F.shape[0]
-    qm, tail = np.array(F, float), np.array(F, float)
+    mapped = np.array(F, float)
+    level = np.full(F.shape, 0.5)
+    good = np.zeros(F.shape, bool)
     for s in range(0, K, steps_per_day):
         sl = slice(s, min(s + steps_per_day, K))
         Qh, Qo, n = fit(H[:, sl], O[:, sl], radius)
-        good = n >= MIN_SAMPLES
         f = F[sl]
-        mapped = interp_along(f, Qh, Qo, "shift")
-        level = interp_along(f, Qh, np.broadcast_to(LEVELS.reshape(-1, *(1,) * (Qh.ndim - 1)), Qh.shape),
-                             "clip")
-        w = tail_weight(level, upper, lower)
-        qm[sl] = np.where(good[None], mapped, f)
-        tail[sl] = np.where(good[None], f + w * (mapped - f), f)
-    return {"QM": qm, "TailQM": tail}
+        mapped[sl] = interp_along(f, Qh, Qo, "shift")
+        level[sl] = interp_along(f, Qh, np.broadcast_to(LEVELS.reshape(-1, *(1,) * (Qh.ndim - 1)), Qh.shape),
+                                 "clip")
+        good[sl] = np.broadcast_to((n >= MIN_SAMPLES)[None], f.shape)
+    return {"mapped": mapped, "level": level, "good": good}
+
+
+def blend(F: np.ndarray, m: dict, upper: bool = True, lower: bool = True,
+          upper_band: tuple = UPPER, lower_band: tuple = LOWER) -> np.ndarray:
+    """TailQM from a mapping(): F + w(level) (QM(F) - F) where the fit is good, else F."""
+    w = tail_weight(m["level"], upper, lower, upper_band, lower_band)
+    return np.where(m["good"], F + w * (m["mapped"] - F), F)
+
+
+def correct(F: np.ndarray, H: np.ndarray, O: np.ndarray, steps_per_day: int = 4, radius: int = 1,
+            upper: bool = True, lower: bool = True, upper_band: tuple = UPPER,
+            lower_band: tuple = LOWER) -> dict:
+    """F (K, Y, X); H, O (J, K, Y, X) -> {"QM": ..., "TailQM": ...}, each (K, Y, X)."""
+    m = mapping(F, H, O, steps_per_day, radius)
+    qm = np.where(m["good"], m["mapped"], np.asarray(F, float))
+    return {"QM": qm, "TailQM": blend(np.asarray(F, float), m, upper, lower, upper_band, lower_band)}
