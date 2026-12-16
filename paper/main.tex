@@ -1,9 +1,8 @@
 \documentclass{article}
 
-% NeurIPS 2026 style. [preprint] prints "Preprint" in the footer instead of the
-% anonymous submission notice; use [final] for a camera-ready look.
 \PassOptionsToPackage{numbers,sort&compress}{natbib}
 \usepackage[preprint]{neurips_2026}
+\makeatletter\renewcommand{\@notice}{}\makeatother % no "Preprint. Work in progress." footer
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
@@ -11,7 +10,6 @@
 \usepackage{url}
 \usepackage{booktabs}
 \usepackage{amsfonts,amsmath}
-\usepackage{nicefrac}
 \usepackage{microtype}
 \usepackage{xcolor}
 \usepackage{graphicx}
@@ -20,14 +18,14 @@
 \usepackage[section]{placeins}
 \usepackage{enumitem}
 \usepackage{tikz}
-\usetikzlibrary{positioning,arrows.meta,shapes.geometric}
+\usetikzlibrary{positioning,arrows.meta}
 
 \graphicspath{{figures/}}
 \hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
 \setlist{itemsep=1pt,topsep=3pt}
 \newcommand{\R}[1]{\textsf{R#1}}
-\newcommand{\up}{\textcolor{green!45!black}{$+$}}
-\newcommand{\dn}{\textcolor{red!70!black}{$-$}}
+\newcommand{\Sref}[1]{Section~(\ref{#1})}
+\newcommand{\SSref}[1]{Subsection~(\ref{#1})}
 
 \title{Can Physics or Statistics Fix How AI Weather Models\\Underestimate Record-Breaking Extremes?\\
 A Case Study of GraphCast on the Records of 2020--2022}
@@ -39,431 +37,417 @@ A Case Study of GraphCast on the Records of 2020--2022}
 }
 
 \begin{document}
-
 \maketitle
 
 \begin{abstract}
-Machine-learning weather models now match traditional physics-based forecasts on everyday
-weather, but they forecast record-breaking heat, cold and wind as too mild, and the more a record is broken, the worse they do.
-We test two remedies proposed in the recent literature on GraphCast\_small, a
-1$^\circ$ version of DeepMind's GraphCast: (i) a statistical post-processing step inspired by the
-probabilistic bias correction (PBC) of Guan et al., and (ii) the global mass, moisture and energy
-conservation schemes of Sha et al., built into the model and fine-tuned on an H100 cluster.
-To obtain a clean test set we detect every record in the ERA5 reanalysis and
-use three unsupervised methods to turn them into events: DBSCAN groups record cells into
-space--time events, an Isolation Forest flags the record-shattering ones, and K-means on
-500\,hPa height patterns assigns each event a weather regime. On 14 case studies of 2020 neither remedy reduces the underestimation:
-the PBC-inspired correction pulls uncertain forecasts toward normal conditions, and the conservation schemes close their global budgets
-(removing a slow moistening drift at no cost in skill) but leave records unchanged; energy conservation, which relies on learned fluxes, makes them worse.
-We then test four follow-ups and verify every conclusion on an extended set of 102 events of 2020--2022 (64{,}955 record cell-times):
-a tail-targeted quantile mapping, a fine-tune with a sharpness-preserving loss, a perturbed-start ensemble, and the extended set itself.
-Quantile mapping of the forecast's \emph{tails} brings cold, wind and short-range heat forecasts 0.5--0.8 units closer to the records in nearly every event
-(hit rates +8 to +19 points), while PBC makes 7-day heat records 1.8\,K worse in 41 of 47 events. The only method that improves heat records a week ahead
-is fine-tuning that reduced the model's smoothing (+1.0\,K, replicated on 102 events). Two gains seen on 14 events did not replicate on 102.
-Underestimated extremes are a problem of smoothing and of the tails of the distribution, not of global physical balance.
+AI weather models are popular nowadays as they match physics-based forecasts at a fraction of the cost. However, record-breaking heat, cold and wind are forecast
+by them as too mild. The current paper presents a research aimed at testing two published remedies on GraphCast\_small: global conservation schemes built into the
+model and a bias correction learned from past forecasts. Test events are identified with DBSCAN, Isolation Forest and K-means. On 102 events of 2020--2022 neither remedy
+reduces the underestimation. Among the follow-ups, tail-only quantile mapping brings records 0.5--0.8 units closer in nearly every event but adds as many false alarms
+as hits, while fine-tuning the model improves heat a week ahead. Thus, the underestimation is a problem of distribution tails and smoothing rather than of
+global physical balance.\par\smallskip\noindent{\raggedright Code is available at:\\ \url{https://github.com/RomanGorelsky/graphcast-extremes}\par}
 \end{abstract}
 
 % =====================================================================
-\section{Overview}
-\label{sec:overview}
+% placeins' [section] option would flush the first-page notice float here and start a new page
+\begingroup\let\FloatBarrier\relax
+\section{Introduction}
+\label{sec:intro}
+\endgroup
 
-\paragraph{Weather forecasting in one paragraph.}
-A weather forecast starts from the best estimate of the atmosphere \emph{now} (temperature, wind,
-humidity and pressure on a grid covering the globe and several heights) and steps it forward in
-time. Traditional \emph{numerical weather prediction} (NWP) does this by solving the equations of
-fluid dynamics and thermodynamics on supercomputers~\cite{bauer2015quiet}. Since 2023, \emph{AI weather models}
-such as GraphCast~\cite{lam2023graphcast}, Pangu-Weather~\cite{bi2023pangu} and FuXi~\cite{chen2023fuxi}
-learn the same step directly from 40 years of past weather. They run on one GPU in about a minute, against hours
-on a supercomputer, and they score as well as or better than NWP on standard error metrics~\cite{rasp2024wb2,benbouallegue2024rise}.
+AI weather models have become an important part of modern forecasting. The general formulation of the task is to estimate the state of the atmosphere at present
+(temperature, wind, humidity and pressure on a global grid) and to step it forward in time. Traditional numerical weather prediction (NWP) performs this by solving the
+equations of fluid dynamics on supercomputers~\cite{bauer2015quiet}. Models such as GraphCast~\cite{lam2023graphcast}, Pangu-Weather~\cite{bi2023pangu} and
+FuXi~\cite{chen2023fuxi} instead learn the same step from about four decades of reanalysis, produce a 10-day forecast in about a minute on a single
+accelerator~\cite{lam2023graphcast} and match or exceed NWP on standard scores~\cite{rasp2024wb2,benbouallegue2024rise}.
 
-\paragraph{The problem: extremes that have never happened before.}
-Weather forecasts matter most on the days when something unprecedented happens: a heatwave hotter than any on
-record, a cold snap, a windstorm. Zhang et al.~\cite{zhang2026records} recently showed that AI models
-systematically forecast such \emph{record-breaking} events as too mild, and that physics-based models do
-better here. The error grows with how far the old record is beaten, so the most unprecedented
-(\emph{record-shattering}~\cite{fischer2021shattering}) events are forecast worst.
-There are two intuitive reasons. First, a record lies by definition outside the range of the training data,
-which a learned model cannot easily extrapolate beyond. Second, models trained to minimise squared error learn
-to \emph{hedge}: when the future is uncertain, the forecast with the lowest average squared error is a smooth
-average of the possible outcomes, and averages are never extreme.
+Each of these models overlooks an important part, that forecasts matter most when something unprecedented happens. Zhang et al.~\cite{zhang2026records} showed that
+AI models forecast \emph{record-breaking} events as too mild and that the error grows with how far the old record is beaten, so the most unprecedented
+(\emph{record-shattering}~\cite{fischer2021shattering}) events are forecast worst. Two explanations can be suggested. First of all, a record lies outside the training data by
+definition. In addition, a model trained to minimise squared error learns to hedge: for an uncertain outcome the forecast with the lowest expected error is a smooth
+average of possibilities, and averages are never extreme.
 
-\paragraph{Two candidate remedies.}
-The literature offers two very different fixes, and this project asks whether either of them helps at the extremes.
-\begin{enumerate}[leftmargin=*]
-  \item \textbf{Statistics after the fact.} Guan et al.~\cite{guan2026pbc} correct AI and NWP forecasts with a
-  \emph{probabilistic bias correction} (PBC) learned from the model's past errors, and report large gains.
-  If the model is consistently too mild, learning that error and adding it back might reduce the shortfall.
-  \item \textbf{Physics inside the model.} Sha et al.~\cite{sha2025conservation} make an AI model obey global
-  conservation of dry-air mass, water and total energy, the same laws that NWP models solve.
-  If extremes are missed because the AI model produces physically inconsistent states, enforcing the
-  physics might help.
-\end{enumerate}
+The literature offers two different remedies. The first one is statistical: Guan et al.~\cite{guan2026pbc} correct AI forecasts with a probabilistic bias correction (PBC)
+learned from the model's past errors. The latter is physical: Sha et al.~\cite{sha2025conservation} make an AI model obey global conservation of dry-air mass, water and
+energy. The current paper is aimed at the accomplishment of three goals. First and foremost, to test whether either remedy reduces the underestimation of records.
+Furthermore, since the first results pointed elsewhere, to test methods aimed directly at the tails of the distribution and at smoothing. Finally, to verify the best of
+them with respect to false alarms, its one setting and its combination with a fine-tuned model.
 
-\paragraph{What we did.}
-We built an end-to-end, reproducible pipeline (Figure~\ref{fig:pipeline}) around GraphCast\_small: find every
-record in reanalysis data, group the records into events with unsupervised learning, forecast the
-events with the original model (\R{0}), with three statistical corrections, and with four fine-tuned
-physics-constrained versions (\R{1}--\R{4}), and compare them on the same records. We check that the
-remedies do no harm on 52 ordinary dates of 2020. The first results pointed to smoothing and to the tails of the distribution, so we then
-ran four follow-up experiments: a statistical correction aimed at the tails, a fine-tune with a loss that does not reward smoothing (\R{5}),
-a perturbed-start ensemble, and a six-fold larger set of 102 events from 2020--2022 on which every conclusion is re-tested.
-
-\paragraph{Contributions.}
-\begin{itemize}[leftmargin=*]
-  \item An event catalogue of the records of 2020--2022 built with DBSCAN, Isolation Forest and K-means, and two curated test sets:
-  14 case studies of 2020 and 102 events of 2020--2022 (Section~\ref{sec:events}, \ref{sec:ext-method}).
-  \item A controlled test of a PBC-inspired correction, with event-level bootstrap and probabilistic checks (Sections~\ref{sec:res-pbc}, \ref{sec:res-ext}).
-  \item To our knowledge, the first implementation of Sha et al.'s conservation schemes inside GraphCast, with a control run that separates physics from fine-tuning (Sections~\ref{sec:physics}, \ref{sec:res-physics}).
-  \item Three follow-up methods aimed at the tails and at smoothing: tail quantile mapping, a sharpness-preserving loss, and a perturbed-start ensemble (Section~\ref{sec:res-follow}).
-  \item A replication of all findings on 102 events, which confirms the main effects and shows that two apparent gains on 14 events were not robust (Section~\ref{sec:res-ext}).
-\end{itemize}
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{pipeline.pdf}
-\caption{The project pipeline. Blue: data. Orange: finding extreme events with the three unsupervised methods.
-Green: forecasting systems compared. Red: evaluation on the same record cell-times, plus a ``do no harm'' check on ordinary weather.
-The follow-up experiments (Section~\ref{sec:follow-method}) reuse the same pipeline with more events, a new correction, a new loss and an ensemble.}
-\label{fig:pipeline}
-\end{figure}
+The current paper is structured in the following way. In the following \Sref{sec:lit} the overview of existing approaches is presented with the justification of the
+selected ones. Then in \Sref{sec:problem} the identification of extreme events and the mathematical formulation of the compared methods are described. After this in
+\Sref{sec:exp} the description of used data, conducted experiments and their results is presented. \Sref{sec:conclusions} serves as the closing one, formalising the
+conclusions and providing ideas for future development.
 
 % =====================================================================
+\begingroup\let\FloatBarrier\relax
 \section{Literature review}
 \label{sec:lit}
+\endgroup
 
-\paragraph{AI weather prediction.}
-GraphCast~\cite{lam2023graphcast} is a graph neural network that maps the state of the atmosphere at two
-consecutive times (6\,h apart) to the state 6\,h later. Applied repeatedly to its own output (``rolled out''),
-it produces a 10-day forecast in 40 steps. Trained on ERA5 with a squared-error loss, first on single steps and then on rollouts of up to 12 steps,
-it outperformed the ECMWF high-resolution forecast on 90\% of 1{,}380 verification targets. Pangu-Weather~\cite{bi2023pangu} and FuXi~\cite{chen2023fuxi} use
-transformers and reach similar skill; WeatherBench~2~\cite{rasp2024wb2} provides the common data and scores. A known side effect
-of squared-error training is \emph{blurring}: as uncertainty grows with lead time, forecasts become smoother than
-reality. Generative models such as GenCast~\cite{price2025gencast} avoid this by producing ensembles of sharp samples.
-Subich et al.~\cite{subich2025amse} trace the blurring to the ``double penalty'' of squared error (a feature in the wrong place is penalised twice) and propose an
-\emph{adjusted MSE} that removes the reward for smoothing.
+\subsection{Existing approaches}
+\label{sec:lit-existing}
+GraphCast~\cite{lam2023graphcast} is a graph neural network that maps two consecutive atmospheric states (6\,h apart) to the next one and is applied repeatedly to its own
+output to produce a 10-day forecast in 40 steps. A known side effect of squared-error training is \emph{blurring}: as uncertainty grows with lead time, forecasts become
+smoother than reality. Olivetti and Messori~\cite{olivetti2024extremes} found AI models competitive with a physics-based model for near-surface temperature and wind
+extremes, but with skill that depends strongly on region, type of extreme and lead time, and Zhang et al.~\cite{zhang2026records} found that all AI models tested
+underestimate both the frequency and the intensity of record-breaking events, with errors that grow with the size of the record exceedance.
 
-\paragraph{AI models and extremes.}
-Early evaluations found AI models competitive for many extremes, but with damped peak intensities
-(e.g.\ Olivetti and Messori~\cite{olivetti2024extremes} for GraphCast and Pangu-Weather against ECMWF's IFS).
-Zhang et al.~\cite{zhang2026records} focused on \emph{record-breaking} events of 2018--2023 and found that all AI models
-tested underestimate both their frequency and their intensity, more so for larger exceedances, whereas the physics-based
-HRES does not show this growth. Fischer et al.~\cite{fischer2021shattering} showed that record-shattering
-events become more likely in a warming climate, which makes this weakness practically important.
+Correcting a model's systematic errors with statistics learned from its past forecasts (\emph{hindcasts}) is standard practice~\cite{wilks2011statistical}, and it also improves
+the forecasts of AI models considerably~\cite{bremnes2024pangu}. Guan et al.~\cite{guan2026pbc} average two corrections of an ensemble forecast, one that removes the historical bias
+and one that regresses the outcome on the forecast, recent observations and climatology, and report large gains for subseasonal forecasts. A different family,
+\emph{quantile mapping}~\cite{panofsky1958,wood2004,gudmundsson2012}, matches the whole distribution of a model's values to that of observations. It is routinely used to correct
+climate model output, where its effect on extremes has been studied in detail~\cite{cannon2015qm}, and in operational post-processing of weather forecasts, mainly of
+precipitation~\cite{hamill2017nbm}.
 
-\paragraph{Statistical post-processing.}
-Correcting a model's systematic errors with statistics learned from past forecasts (``hindcasts'') is standard
-practice~\cite{wilks2011statistical}. Guan et al.~\cite{guan2026pbc} propose \emph{probabilistic bias correction}
-for subseasonal forecasts (weeks 3--4). It combines a debiased forecast with a persistence-based
-regression on the observed starting state and outputs probabilities of five quintile categories, learned from about 20 years of reforecasts.
-It strongly improves skill for both AI and dynamical models. A different family, \emph{quantile mapping}, matches the whole distribution of a model's values to that of
-observations rather than its mean; it is widely used to correct climate models and is known to matter most for extremes~\cite{cannon2015qm}.
+Physical constraints can be imposed through the loss or through the architecture; Beucler et al.~\cite{beucler2021enforcing} showed that constraints built into the architecture
+enforce conservation to machine precision without degrading performance. Sha et al.~\cite{sha2025conservation} add schemes to an AI weather model (FuXi at 1$^\circ$) that
+restore global dry-air mass, the water budget and the energy budget after every step, and report better forecast skill, especially at longer lead times.
 
-\paragraph{Physical constraints in neural networks.}
-Constraints can be imposed through the loss (``soft'') or through the architecture (``hard''); Beucler et al.~\cite{beucler2021enforcing}
-showed that hard constraints can enforce conservation exactly without loss of skill. Sha et al.~\cite{sha2025conservation}
-apply hard, post-hoc fixers to an AI weather model: after every step, small multiplicative corrections restore global
-dry-air mass, the global water budget (precipitation versus evaporation) and the total energy budget (top-of-atmosphere and
-surface fluxes). They report more physically consistent long rollouts at no cost in skill.
+\subsection{Selected approaches}
+\label{sec:lit-selected}
+As stated in \SSref{sec:lit-existing}, the two most prominent remedies act at different places: one after the model and one inside it. For this reason the current paper
+tests both on the same records. GraphCast\_small, the public 1$^\circ$ version of GraphCast, was selected as it can be fine-tuned on a single GPU. The PBC idea was adapted
+to short-range forecasts, and the conservation schemes were implemented inside GraphCast, for the first time as far as is known, together with a fine-tuned control run that
+separates the effect of the physics from the effect of fine-tuning. Considering the results presented in \Sref{sec:exp}, tail quantile mapping, a loss that does not reward
+smoothing~\cite{subich2025amse} and a perturbed-start ensemble~\cite{magnusson2009} were added. Quantile mapping itself is well established; what is new here is its use as a
+tail-only correction of an AI model's medium-range forecasts, fitted on the model's own hindcasts and judged on record-breaking events.
 
-\paragraph{Unsupervised learning for extremes.}
-DBSCAN~\cite{ester1996dbscan} finds clusters of arbitrary shape as regions of high point density and labels isolated
-points as noise, which suits events whose number and shape are unknown in advance. Isolation Forest~\cite{liu2008isolation}
-detects anomalies by how quickly random splits isolate a point. K-means~\cite{lloyd1982kmeans} on principal components
-of 500\,hPa height is a classical way to define \emph{weather regimes}~\cite{michelangeli1995regimes}, recurring large-scale
-circulation patterns such as blocking highs. The silhouette score~\cite{rousseeuw1987silhouettes} helps choose the number of clusters.
+For the identification of extreme events the unsupervised methods DBSCAN~\cite{ester1996dbscan}, Isolation Forest~\cite{liu2008isolation} and K-means~\cite{lloyd1982kmeans}
+were selected. DBSCAN does not require the number of clusters and finds irregular shapes, Isolation Forest needs no distributional assumptions, and K-means on
+mid-tropospheric geopotential height is a classical way to define weather regimes~\cite{michelangeli1995regimes}.
 
-\paragraph{Gap addressed here.}
-Neither PBC nor conservation schemes have been evaluated on record-breaking extremes, and the conservation schemes have
-not been implemented in GraphCast. This study runs both on the same records, with a control that separates the effect
-of the physics from the effect of fine-tuning, and tests the tail- and smoothing-oriented alternatives on more than a hundred events.
+\subsection{Related works}
+\label{sec:lit-related}
+With reference to the selected approaches, several related works should be mentioned. Subich et al.~\cite{subich2025amse} trace the blurring to the ``double penalty'' of
+squared error and propose an adjusted loss, while generative models such as GenCast~\cite{price2025gencast} avoid blurring by producing ensembles of sharp samples. Both
+address smoothing rather than the tails. Considering quantile mapping, Themeßl et al.~\cite{themessl2012} introduce constant extrapolation beyond the fitted range and
+Maraun~\cite{maraun2013} warns that mapping cannot create missing variability and can over-inflate it. Lerch et al.~\cite{lerch2017dilemma} show that evaluating forecasts
+only where extremes occurred favours methods that forecast extremes too often, which motivates the false-alarm checks of \SSref{sec:res-checks}.
 
 % =====================================================================
-\section{Data}
-\label{sec:data}
+\begingroup\let\FloatBarrier\relax
+\section{Problem statement}
+\label{sec:problem}
+\endgroup
 
-\paragraph{ERA5: the ``truth''.}
-ERA5~\cite{hersbach2020era5} is a \emph{reanalysis}: ECMWF's best reconstruction of the global atmosphere every hour since 1940,
-made by combining past observations with a physics model. We use the WeatherBench~2 copy~\cite{rasp2024wb2} (0.25$^\circ$, 6-hourly, to 10~January 2023)
-and take every 4th grid point, giving exactly the 1$^\circ$ grid ($181\times360$ points) that GraphCast\_small was trained on. Phase~0
-verified that this reproduces the authors' example forecast exactly (2\,m temperature RMSE 1.04\,K against 3.69\,K for persistence),
-with identical numbers on a laptop, Google Colab and the cluster. Weather regimes use daily 500\,hPa height on WeatherBench~2's 2.8$^\circ$ grid;
-that store ends in 2021, so 2022 was regridded conservatively from the 0.25$^\circ$ store onto the same grid (a check month matches the original store to
-better than 0.05\,m$^2$\,s$^{-2}$ in values of about 55{,}000).
+\subsection{Records and forecast errors}
+\label{sec:records}
+Three kinds of records are studied: heat and cold, measured by 2\,m temperature, and wind, measured by 10\,m wind speed. For every 1$^\circ$ land grid cell and every calendar
+month a \emph{record threshold} is set to the most extreme value of that cell in that month over 1979--2015, the period on which GraphCast\_small was trained: the highest
+temperature for heat, the lowest for cold and the highest wind speed for wind. A \emph{record cell-time} is any 6-hourly value of a test year that goes beyond this threshold,
+and the amount by which it does so is its \emph{exceedance}. The truth is always ERA5.
 
-\paragraph{The model.}
-GraphCast\_small~\cite{lam2023graphcast} is the public 1$^\circ$ version of GraphCast with 13 pressure levels (50--1000\,hPa), trained on ERA5 1979--2015.
-It predicts 6 surface variables (2\,m temperature, 10\,m wind components, sea-level pressure, 6\,h precipitation)
-and 6 variables on each level (temperature, wind, geopotential, humidity). We use the authors' code (JAX, bfloat16).
-Because 2020--2022 lie outside its training years, they are fair test years.
+A forecast of a record is judged in two ways. The \emph{intensity error} is the forecast value minus the true value, with the sign flipped for cold, so that a negative value
+always means that the forecast was too mild. In addition, the forecast \emph{hits} the record if it is itself beyond the threshold and \emph{misses} it otherwise. For example,
+if the highest July temperature of a cell in 1979--2015 was 37\,$^\circ$C and 39\,$^\circ$C is observed in July 2021, this is a record with an exceedance of 2\,K; a forecast of
+36.5\,$^\circ$C has an intensity error of $-2.5$\,K and misses the record, while a forecast of 38\,$^\circ$C has an error of $-1$\,K and hits it.
 
-\paragraph{Energy and water fluxes.}
-The conservation schemes need fluxes that GraphCast does not predict: evaporation, net solar and thermal radiation at the top of the atmosphere and at the surface,
-and sensible and latent heat flux. We took them from ARCO-ERA5 (hourly, summed to 6\,h) for 2010--2015, about 130\,GB at 1$^\circ$.
-33 isolated missing cells were filled from their neighbours.
-
-\paragraph{Variables studied.}
-Heat and cold extremes use 2\,m temperature; wind extremes use 10\,m wind speed $\sqrt{u^2+v^2}$. Records are computed over land between 60$^\circ$S and 90$^\circ$N.
-
-% =====================================================================
-\section{Methodology}
-\label{sec:method}
-
-\subsection{From records to events: the extreme-value identification}
+\subsection{Records and events}
 \label{sec:events}
+A heatwave is not one cell at one time but hundreds of neighbouring record cell-times, so the records are grouped and described with three unsupervised methods, each with its
+own role. DBSCAN~\cite{ester1996dbscan} groups points that lie densely together. Two records are treated as neighbours if they are close in both space and time, on a scale where
+250\,km and 12\,h count the same; any record with at least five neighbours starts or extends an event, and isolated records are left out as noise. The advantage of DBSCAN is
+that the number of events does not need to be known in advance and events can have any shape. Its two parameters were read from the knee of the k-distance plot, separately
+for heat, cold and wind.
 
-\paragraph{Step 1: what counts as a record.}
-For every 1$^\circ$ land cell and every calendar month, we take the highest 2\,m temperature, the lowest 2\,m temperature and the highest 10\,m wind speed
-of all 6-hourly values in 1979--2015, the model's training period. A \emph{record cell-time} is any 6-hourly value of the test year above that
-month's maximum (heat, wind) or below its minimum (cold). The \emph{exceedance} is the margin by which the record is beaten.
-This per-cell, per-month definition is intuitive: ``hotter than this place has ever been in this month, in 37 years''.
-It also follows Zhang et al.~\cite{zhang2026records}. 2020 contains 25{,}239 heat, 4{,}577 cold and 7{,}337 wind record cell-times (Figure~\ref{fig:records}).
-The hot spots match known events of 2020: the Siberian heatwave, the Pantanal drought in South America and the late-October cold outbreak in North America.
+Isolation Forest~\cite{liu2008isolation} then picks out the unusual events. Each event is described by its area, duration, peak and mean exceedance and number of record
+cell-times, and the method measures how easily an event is separated from all others by random splits: events that are isolated after few splits are anomalous. To make the
+choice stable, 20 forests with different random seeds are trained, and an event is called \emph{record-shattering} if at least 80\% of them flag it and its peak exceedance is
+above the median.
+
+Finally, K-means~\cite{lloyd1982kmeans} sorts days into \emph{weather regimes}, the recurring large-scale circulation patterns such as a blocking ridge. It is applied to daily
+500\,hPa height anomalies in six world sectors, with three regimes per sector selected by the silhouette score~\cite{rousseeuw1987silhouettes}. All three methods are fitted on
+1979--2015 data or settings and then applied to the test years. The regimes do not decide what is extreme: they are used to verify that the test events cover different
+circulation types and to condition one correction (TailQM-reg).
+
+\subsection{Conservation schemes}
+\label{sec:physics}
+The atmosphere neither creates nor destroys dry air, water or energy, while an AI model learns no such law and can drift. Following Sha et al.~\cite{sha2025conservation},
+three schemes are added inside the model. None of them is a differential equation that the model has to solve. Each is an algebraic correction applied after every 6\,h
+step: the conservation law is used in its integrated form, as a budget for the whole globe over one step; the state produced by the network is checked against this budget;
+and one field is multiplied by a single global factor that closes the budget exactly. The corrected state is then fed back as the input of the next step. The correction is
+applied in the same way in training and in forecasting, so it is a hard constraint rather than a penalty in the loss.
+
+\textbf{Dry-air mass.} The mass of dry air in a column is the mass of the air minus that of its water vapour, i.e.\ the sum over levels of $(1-q)\,\Delta p/g$, where $q$ is
+specific humidity, $\Delta p$ the pressure thickness of a level and $g$ gravity. Summed over the globe it must not change from one step to the next. If the new state
+contains more or less dry air than the previous one, the dry-air fraction $1-q$ at the lower levels (where most water vapour is) is multiplied by one global factor $r$,
+\begin{equation}
+q^\ast=1-(1-q)\,r \quad\text{at levels } p\ge600\,\mathrm{hPa},
+\label{eq:mass}
+\end{equation}
+with $r$ chosen so that the global dry-air mass equals that of the previous step. As GraphCast has fixed pressure levels and no surface pressure, the total mass of every
+column is constant, so this scheme in effect keeps the global amount of water vapour fixed.
+
+\textbf{Moisture.} Water vapour changes only through evaporation $E$, which adds water, and precipitation $P$, which removes it. Over one step the change of the global
+water vapour must therefore equal the global total of $E-P$ accumulated over the 6\,h. The scheme multiplies the predicted precipitation everywhere by one factor,
+\begin{equation}
+P^\ast=r_P\,P,
+\label{eq:moist}
+\end{equation}
+with $r_P$ chosen so that this budget closes and limited to $[0,10]$ to avoid unphysical values.
+
+\textbf{Energy.} The total energy of the atmosphere $A$ is the sum over all cells of the column integral of four forms of energy per unit mass: internal ($c_pT$, with $c_p$
+the specific heat of air and $T$ temperature), latent ($L_vq$, the heat stored in water vapour, with $L_v$ the latent heat of vaporisation), potential ($\Phi_s$, the surface
+geopotential) and kinetic ($k$). It changes only through the net energy entering at the top of the atmosphere ($R_T$, net radiation) and leaving at the surface ($F_S$, net
+radiation plus sensible and latent heat flux), both predicted by the network and summed over the globe and the step. The scheme computes the ratio $\gamma$ between the
+energy that the budget allows and the energy that the network produced, and multiplies the energy of every level by it, changing only temperature:
+\begin{equation}
+\begin{gathered}
+A=\sum_c\frac1g\!\int\!(c_pT+L_vq+\Phi_s+k)\,dp,\qquad
+\gamma=\frac{A_{t-1}+R_T-F_S}{A_t},\\
+T^\ast=\gamma T+\frac{\gamma-1}{c_p}(L_vq+\Phi_s+k),
+\end{gathered}
+\label{eq:energy}
+\end{equation}
+where the last expression is the solution of $c_pT^\ast+L_vq+\Phi_s+k=\gamma\,(c_pT+L_vq+\Phi_s+k)$.
+
+The intuition behind all three schemes is that a single factor for the whole planet balances the books but cannot single out one heatwave: if a step leaves the atmosphere
+with 0.1\% too much energy, every level temperature is lowered by roughly 0.3\,K, the heatwave included. In addition, the schemes never change 2\,m temperature or 10\,m wind
+directly. Considering the adaptations made, Sha et al.\ use model levels, total water and fluxes trained from the start, whereas the current paper uses pressure levels,
+specific humidity, a 50\,hPa top and fluxes added to a finished model (\SSref{sec:setup}).
+
+\subsection{PBC-inspired correction}
+\label{sec:pbc}
+For each forecast started at date $t$ the corrections are learned from hindcasts started within $\pm7$ days of the same calendar date in 2016--2019, per grid cell and lead
+step, separately for 2\,m temperature and 10\,m wind speed. Following Guan et al.~\cite{guan2026pbc} three versions are formalised as
+\begin{equation}
+\hat y^{\,D}=f-\overline{(h_j-o_j)},\quad
+\hat y^{\,P}=\beta_0+\beta_1 f+\beta_2\,y_0,\quad
+\hat y^{\,PBC}=\tfrac12\big(\hat y^{\,D}+\hat y^{\,P}\big),
+\label{eq:pbc}
+\end{equation}
+where $f$ is the forecast to be corrected, $h_j$ and $o_j$ are the $j$-th hindcast and the ERA5 truth at its valid time, and the bar is the average over all hindcasts.
+$\hat y^{\,D}$ (Debias) thus removes the mean hindcast error, $\hat y^{\,P}$ (Persistence) is a least-squares regression on the forecast and on the observed value $y_0$ at the
+start, with coefficients $\beta_0,\beta_1,\beta_2$ fitted on the hindcasts, and PBC is their average. Guan et al.\ correct ensemble forecasts at weeks 3--4 with about 20 years of reforecasts, while the current version is deterministic and
+covers 1--10 days, hence ``PBC-inspired''. The intuition is that a regression fitted to mostly ordinary days trusts an unusual forecast less than fully: a 38\,$^\circ$C
+forecast where 25\,$^\circ$C is normal, with $\beta_1\approx0.7$, becomes about $25+0.7\times13\approx34$\,$^\circ$C, so a correct record forecast is pulled below the record.
+
+\subsection{Tail quantile mapping}
+\label{sec:tailqm}
+Quantile mapping corrects the \emph{distribution} instead of the mean: a value at the model's $p$-th percentile is replaced by the observed $p$-th percentile. If a model is too
+smooth its distribution is too narrow and the mapping widens it, the opposite of what a regression does. For a forecast value $f$, let $p$ be its percentile among the
+hindcasts (the share of hindcast values below $f$) and $\hat Q_O(p)$ the value of the truth at the same percentile. Plain quantile mapping replaces $f$ by $\hat Q_O(p)$; for
+example, if a forecast of 33\,$^\circ$C lies at the 99th percentile of the hindcasts while the 99th percentile of the truth is 35\,$^\circ$C, the corrected value is
+35\,$^\circ$C. The tail version (TailQM) blends the forecast with its mapped value,
+\begin{equation}
+\begin{gathered}
+\mathrm{TailQM}(f)=\big(1-w(p)\big)\,f+w(p)\,\hat Q_O(p),\\
+w(p)=\begin{cases}
+0, & p\le a,\\
+(p-a)/(b-a), & a<p<b,\\
+1, & p\ge b,
+\end{cases}
+\end{gathered}
+\label{eq:tailqm}
+\end{equation}
+where the weight $w$ depends only on how unusual the forecast is; for the lower tail the same weight is used with $p$ replaced by $1-p$. A typical forecast ($w=0$) is left as it is, an extreme one ($w=1$) receives the full mapping, and in between
+the correction is phased in linearly. This ramp avoids a jump: with a sharp switch, two forecasts of 30.0 and 30.1\,$^\circ$C on either side of the cut-off could end up degrees
+apart after correction. The \emph{tail band} $(a,b)$ sets where the ramp lies. The default band is $(0.85,0.95)$: values between the 15th and 85th percentile are left
+unchanged, the correction is phased in from the 85th to the 95th (and from the 15th to the 5th), and it is applied fully beyond the 95th and 5th; \SSref{sec:res-checks} chooses
+the band by cross-validation. The percentiles of hindcasts and truth are estimated at 25 levels from 0.1\% to 99.9\%. A forecast beyond the outermost level is shifted by the
+last offset between truth and hindcasts, $\hat Q_O(p_{\max})-\hat Q_H(p_{\max})$, where $\hat Q_H$ is the hindcast percentile, following the constant extrapolation
+of~\cite{themessl2012}. A plain mapping would cap such a forecast at the largest value seen in training, whereas with the shift it can still exceed the record. For wind only
+the upper tail is used and the corrected speed rescales $u$ and $v$.
+
+The modifications introduced compared with standard quantile mapping are the following. To begin with, the tail-only weight leaves typical days unchanged. In addition,
+the mapping is applied per lead day of a medium-range forecast, with the seasonal window of the hindcasts. Furthermore, each fit pools the 4 steps of the lead day and the
+$3\times3$ neighbouring cells (about 2{,}160 values with 60 hindcasts, 1{,}080 with 30). Finally, TailQM-reg uses only hindcasts whose start day fell in the same K-means
+regime as the forecast's start day, if at least 15 remain; it was applied to 77\% of the 14-event forecasts and 25\% of the 102-event ones.
+
+\subsection{Sharpness loss and ensemble}
+\label{sec:follow}
+Subich et al.~\cite{subich2025amse} decompose the squared error through means $m$, standard deviations $s$ and correlation $r$ of forecast and truth as
+\begin{equation}
+\begin{gathered}
+\mathrm{MSE}=(m_f-m_t)^2+(s_f-s_t)^2+2s_fs_t(1-r),\\
+\mathrm{AMSE}=(m_f-m_t)^2+(s_f-s_t)^2+2\max(s_f,s_t)^2(1-r).
+\end{gathered}
+\label{eq:amse}
+\end{equation}
+Under MSE an uncertain forecast ($r<1$) lowers its loss by shrinking $s_f$, i.e.\ by smoothing, whereas under AMSE smoothing no longer pays. The current paper applies AMSE on
+the grid to each field and to its east--west and north--south differences instead of per spherical-harmonic wavenumber (run \R{5}).
+
+GraphCast\_small is deterministic, so an ensemble needs different starting states. Following the random-field-perturbation idea~\cite{magnusson2009}, the members start from
+\begin{equation}
+x_0^{(i)}=x_0\pm\alpha\,(S_a-S_b),
+\label{eq:ens}
+\end{equation}
+where $x_0$ is the initial state, $S_a,S_b$ are ERA5 states of 2016--2019 within $\pm6$ days of the start's calendar date and $\alpha=0.1$; 20 members and \R{0} give 21 runs.
+
+% =====================================================================
+\section{Experiment setup and results}
+\label{sec:exp}
+
+\subsection{Setup description}
+\label{sec:setup}
+The truth is ERA5~\cite{hersbach2020era5} from WeatherBench~2~\cite{rasp2024wb2} (0.25$^\circ$, 6-hourly), subsampled every 4th point to the 1$^\circ$ grid
+($181\times360$) on which GraphCast\_small was trained; this reproduces the authors' example forecast exactly. The conservation schemes need seven fluxes that GraphCast
+does not output (evaporation, net solar and thermal radiation at the top of the atmosphere and at the surface, sensible and latent heat flux), which were taken from ARCO-ERA5
+for 2010--2015 (hourly values summed into 6\,h, about 130\,GB). Weather regimes use daily 500\,hPa height on a 2.8$^\circ$ grid. Figure~\ref{fig:timeline} shows which years are
+used for what: no year is used both to build a method and to test it.
 
 \begin{figure}[!htbp]
 \centering
-\includegraphics[width=0.78\linewidth]{records_2020_maps.png}
-\caption{Record cell-times of 2020 against the 1979--2015 monthly extremes. Colour shows how many 6-hourly
-time steps each cell broke its record; the right panels count records per latitude. Heat records dominate,
-with the largest clusters in Arctic Siberia and central South America.}
-\label{fig:records}
+\begin{tikzpicture}[x=0.165cm,y=0.5cm,font=\scriptsize]
+  % year axis: x = year - 1979
+  \foreach \lab/\a/\b/\c/\r in {%
+      {model training, record thresholds, K-means (1979--2015)}/0/37/blue!20/0,
+      {fine-tuning \R{1}--\R{5} (2010--14), validation (2015)}/31/37/orange!30/1,
+      {\R{0} hindcasts for PBC and TailQM (2016--19)}/37/41/green!30/2,
+      {test events (2020--22)}/41/44/red!30/3}{
+    \node[anchor=east] at (-0.5,-\r-0.35) {\lab};
+    \fill[\c] (\a,-\r) rectangle (\b,-\r-0.7); \draw (\a,-\r) rectangle (\b,-\r-0.7);
+  }
+  \fill[orange!60] (36,-1) rectangle (37,-1.7); \draw (36,-1) rectangle (37,-1.7);
+  \draw (0,-4.1) -- (44,-4.1);
+  \foreach \y in {1979,1990,2000,2010,2016,2020}{\pgfmathsetmacro{\x}{\y-1979}\draw (\x,-4.1) -- (\x,-4.3) node[below]{\y};}
+\end{tikzpicture}
+\caption{Use of the years. Record thresholds and weather regimes come from the model's own training period; the physics runs and \R{5} are fine-tuned on 2010--2014
+(validation 2015); the statistical corrections learn from \R{0} forecasts of 2016--2019 (2018--2019 for the 102-event set); every score is on 2020--2022.}
+\label{fig:timeline}
 \end{figure}
 
-\paragraph{Step 2: grouping records into events with DBSCAN.}
-A heatwave is not one grid cell at one time but hundreds of neighbouring cells over several days. To forecast and score
-\emph{events}, we need to group record cell-times that belong together, without knowing in advance how many events there
-are or what shape they have. DBSCAN~\cite{ester1996dbscan} is designed for exactly this. It calls a point a \emph{core point} if
-at least \texttt{min\_samples} points lie within a radius \texttt{eps}. Clusters grow by chaining core points that lie within reach of
-one another, and points that are not reachable are labelled noise. Unlike K-means, it needs no number of clusters and finds
-irregular shapes, like a heatwave that drifts east.
-
-The key design choice is the distance. We embed each record cell-time in space and time: position on the sphere as 3D unit-sphere coordinates
-(so that distance is the chord through the Earth and 1$^\circ$ of longitude near the pole is not treated as 111\,km) scaled so that
-\textbf{250\,km} equals one unit, and time scaled so that \textbf{12\,h} equals one unit. Two records 250\,km apart at the same time, or at the
-same place 12\,h apart, are therefore equally ``close''. With \texttt{eps}\,=\,1 and \texttt{min\_samples}\,=\,5 a point needs four other records
-within that space--time neighbourhood to seed an event. Separate runs are made for heat, cold and wind. We chose \texttt{eps} with the
-standard \emph{k-distance plot} (Figure~\ref{fig:events}a): sort all points by the distance to their 5th neighbour and look for the knee
-where the distance shoots up; points above the knee are isolated. For heat and cold the knee sits right at 1; wind records are
-more scattered, consistent with gusty, short-lived wind extremes. The result for 2020 is \textbf{1{,}220 events} (802 heat, 141 cold, 277 wind) that contain 78\%, 80\% and 57\%
-of the heat, cold and wind records (Figure~\ref{fig:events}b); the rest are isolated cell-times treated as noise.
+Applying \SSref{sec:events} to 2020 gives 25{,}239 heat, 4{,}577 cold and 7{,}337 wind record cell-times, matching known events (the Siberian heatwave, the Pantanal heat,
+the October North American cold outbreak). DBSCAN groups them into 1{,}220 events containing 78\%, 80\% and 57\% of the heat, cold and wind records
+(Figure~\ref{fig:events}), and Isolation Forest flags 91 of them as record-shattering (61 heat, 10 cold, 20 wind; Figure~\ref{fig:outliers}). The K-means regimes are
+physically meaningful (Figure~\ref{fig:regimes}), although silhouette values are low (0.10--0.18), as the atmosphere moves continuously between patterns.
 
 \begin{figure}[!htbp]
 \centering
-\begin{subfigure}[b]{0.36\linewidth}\includegraphics[width=\linewidth]{kdistance.png}\caption{}\end{subfigure}\hfill
-\begin{subfigure}[b]{0.62\linewidth}\includegraphics[width=\linewidth]{events_2020_map.png}\caption{}\end{subfigure}
-\caption{(a) k-distance plot used to choose DBSCAN's \texttt{eps}: distance (in the 250\,km\,/\,12\,h unit) from each record cell-time to its 5th neighbour, sorted.
-The knee near 1 separates dense events from scattered records. (b) Centres of the 1{,}220 DBSCAN events of 2020 (circle size = number of cells),
-with the six regional sectors used for weather regimes.}
+\begin{subfigure}[b]{0.32\linewidth}\includegraphics[width=\linewidth]{kdistance.png}\caption{}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.66\linewidth}\includegraphics[width=\linewidth]{events_2020_map.png}\caption{}\end{subfigure}
+\caption{(a) k-distance plot used to set DBSCAN's \texttt{eps} (unit: 250\,km\,/\,12\,h). (b) The 1{,}220 DBSCAN events of 2020 (size = number of cells) and the six regime sectors.}
 \label{fig:events}
 \end{figure}
 
-\paragraph{Step 3: which events are record-shattering? Isolation Forest.}
-Zhang et al.\ found that the forecast error grows with the size of the exceedance, so we need to know which events are not just
-records but \emph{exceptional} records. Every event is described by five features: area, duration, peak exceedance,
-area-weighted mean exceedance and number of record cell-times (sizes on a log scale, all standardised). An Isolation Forest~\cite{liu2008isolation} builds many random trees; each tree splits the data on a random feature at a random threshold until every point
-is isolated. Anomalous points sit far from the bulk and are isolated after few splits, so the average path length
-is a natural anomaly score that needs no distributional assumptions. Because the result depends on the random trees, we train
-\textbf{20 forests with different seeds} (300 trees, contamination 0.1) and call an event \emph{record-shattering} if it is flagged in at least
-80\% of them \emph{and} its peak exceedance is above the median. The second condition removes events that are unusual only
-because they are large or oddly shaped. For 2020 this yields \textbf{91 record-shattering events}: 61 heat, 10 cold and 20 wind (Figure~\ref{fig:outliers}).
-
 \begin{figure}[!htbp]
 \centering
-\includegraphics[width=0.9\linewidth]{events_2020_outliers.png}
-\caption{Isolation Forest on event features: each dot is a DBSCAN event (area vs.\ peak exceedance). Red: record-shattering (flagged by $\geq$80\% of 20 forests and
-above-median peak); orange circles: unusual in shape but not intense, therefore excluded. The Siberian heatwave (heat-004, almost 10\,K above the record)
-and the North American cold outbreak (cold-003, 12.8\,K) stand out.}
+\includegraphics[width=0.85\linewidth]{events_2020_outliers.png}
+\caption{Isolation Forest on the 2020 events (area against peak exceedance). Red: record-shattering (flagged by $\geq$80\% of 20 forests and above-median peak);
+orange: unusual in shape but not in intensity, therefore excluded.}
 \label{fig:outliers}
 \end{figure}
 
-\paragraph{Step 4: in which weather pattern did each event occur? K-means regimes.}
-Forecasters describe the large-scale weather by its pattern at 500\,hPa (about 5.5\,km up): ridges (high pressure, sinking, clear skies, heat)
-and troughs (low pressure, storms, cold air). A small set of recurring patterns, \emph{weather regimes}, captures much of
-this variety~\cite{michelangeli1995regimes}. For each of six sectors (Middle East, North America, Euro-Atlantic, Asia--Siberia, South America, Australia)
-we take daily 500\,hPa height anomalies, with the seasonal cycle and the warming trend of 1979--2015 removed, and reduce them to 10
-principal components. We then cluster the days with K-means~\cite{lloyd1982kmeans}. K-means places $k$ centres and alternates between
-assigning each day to the nearest centre and moving each centre to the mean of its days, which minimises within-cluster variance.
-Each centre is then a typical weather map. Everything is fitted on 1979--2015 only, so later days simply receive the label of the nearest centre.
-The silhouette score~\cite{rousseeuw1987silhouettes}, which compares how close a day is to its own cluster
-versus the next one, chose $k=3$ in every sector. Values were low (0.10--0.18), as is typical: the atmosphere moves continuously
-between patterns rather than in clearly separated states. The regimes are physically meaningful (Figure~\ref{fig:regimes}): for example, a Scandinavian blocking high
-in the Euro-Atlantic sector and a Siberian ridge in Asia. Each event receives the regime of its sector on its days, which lets us check
-that the case studies cover different circulation types, and the follow-up correction TailQM-reg uses the regimes directly (Section~\ref{sec:follow-method}).
-
 \begin{figure}[!htbp]
 \centering
-\includegraphics[width=0.62\linewidth,trim=0 0 0 120,clip]{regimes_composites.png}
-\caption{K-means weather regimes ($k=3$ per sector): mean 500\,hPa height anomaly of each cluster, 1979--2015 (red = ridge/high, blue = trough/low),
-with the share of days in each regime. Heat records tend to occur under ridges, cold records under troughs that let polar air move south.}
+\includegraphics[width=0.4\linewidth,trim=0 0 0 120,clip]{regimes_composites.png}
+\caption{K-means regimes ($k=3$ per sector): mean 500\,hPa height anomaly of each cluster in 1979--2015 (red = ridge, blue = trough) and share of days.}
 \label{fig:regimes}
 \end{figure}
 
-\paragraph{Step 5: choosing the 14 case studies.}
-Events were ranked by area-weighted exceedance. We skipped events centred north of 75$^\circ$N, mostly over the coast, or with fewer than 5 cells, and
-applied a quota so that the Middle East is represented. This gave \textbf{14 case studies} covering five sectors and all three regimes:
-five heat events (including the Siberian heatwave, a Canadian Arctic event and the Levant heatwave of September 2020), four cold events (including the
-October North American outbreak) and five wind events (including an Alaskan storm and Hurricane Laura's landfall). Eight of them are record-shattering. Each event is forecast
-from 1, 3, 5 and 7 days before its peak, and scored on its 10{,}766 record cell-times.
+Two test sets were formed. Events were ranked by area-weighted exceedance, excluding events north of 75$^\circ$N, mostly coastal or smaller than 5 cells. The
+\textbf{14 case studies} of 2020 (5 heat, 4 cold, 5 wind; 10{,}766 record cell-times) cover five sectors and all regimes. The \textbf{102-event set} repeats the procedure
+for 2021 and 2022 and adds the largest record-shattering events of 2020--2022 (at most 15 heat, 8 cold and 10 wind per year) to the 14: 47 heat, 23 cold and 32 wind
+events, 96 of them record-shattering, with 64{,}955 record cell-times. Fitting the Isolation Forest on 2020 only and applying it to 2021--2022 reproduces 94\% of the flags.
 
-\subsection{How forecasts are scored}
-\label{sec:scores}
-For each record cell-time we compare the forecast with ERA5. The \textbf{intensity error} is forecast minus truth (sign flipped for cold,
-so that negative always means ``too mild''); the \textbf{hit rate} is the share of record cell-times at which the forecast also breaks the record.
-Because record cells within one event are strongly correlated, uncertainty is estimated by a \textbf{bootstrap over events}~\cite{efron1994bootstrap}
-(resampling whole events, not cells) and by leaving each event out in turn; we call a change \emph{consistent} when its 95\% bootstrap range excludes zero, and report
-in how many events it goes the wrong way. Comparisons between two systems are \emph{paired}: they use the same
-record cells. For probabilistic forecasts we use the Brier score~\cite{brier1950verification} and reliability diagrams.
-For ordinary weather we use latitude-weighted RMSE, anomaly correlation (ACC) and \emph{activity}, the
-spatial standard deviation of the forecast anomaly divided by that of ERA5, which measures \textbf{sharpness} (1 = as detailed as reality, $<1$ = smoothed).
-In the event boxes we also report the \emph{box-wide RMSE} over all cells and times, an ``everyday'' score for the corrections.
-
-\subsection{Remedy 1: PBC-inspired statistical correction}
-\label{sec:pbc}
-We learn three corrections per grid cell and lead time for 2\,m temperature and 10\,m wind speed, from 781 GraphCast hindcasts of 2016--2019
-started within $\pm 7$ days of the same calendar date as each 2020 forecast (about 60 per start):
-\begin{itemize}[leftmargin=*]
-  \item \textbf{Debias}: subtract the mean hindcast error, $\hat y = f - \overline{(f - y)}$;
-  \item \textbf{Persistence}: regression $\hat y = a + b f + c\, y_0$ on the forecast $f$ and the observed state $y_0$ at the start;
-  \item \textbf{PBC}: the average of the two, as in Guan et al.
-\end{itemize}
-In a second, probabilistic check we attach a Gaussian spread learned from the hindcast errors, turning each forecast into
-a probability of breaking the record. Note that this is a \emph{simplified adaptation}. Guan et al.\ correct ensemble forecasts at weeks 3--4 and
-output quintile probabilities from about 20 years of reforecasts; we correct a single 1--10 day forecast from 4 years.
-We therefore call it \emph{PBC-inspired}: it tests the idea of learning a model's errors from past forecasts, applied to short-range extremes.
-
-\subsection{Remedy 2: conservation schemes inside GraphCast}
-\label{sec:physics}
-\paragraph{Intuition.}
-The atmosphere neither creates nor destroys air, water or energy: the total amount of dry air is fixed; global water vapour changes only by
-evaporation minus precipitation; total energy changes only by the radiation and heat that cross the top of the atmosphere and the surface.
-An AI model learns none of these laws explicitly and can slowly drift. A conservation scheme measures the global budget after each 6\,h step and
-applies the smallest uniform rescaling that restores it.
-
-\paragraph{Implementation.}
-\begin{enumerate}[leftmargin=*]
-  \item \textbf{New outputs.} We added 7 output channels to GraphCast\_small for the fluxes (Section~\ref{sec:data}), initialised by copying existing
-  output weights, so that before training the model is identical to \R{0}.
-  \item \textbf{Schemes in the loop.} Following Sha et al., the schemes run inside the forecast loop, and the training loss is computed \emph{after} them,
-  so the network learns to work with the constraints: non-negativity of humidity and precipitation; \emph{dry-air mass} (rescaling humidity at and below 600\,hPa);
-  \emph{moisture} (rescaling precipitation so that the change in global water vapour equals evaporation minus precipitation);
-  and \emph{total energy} (a factor $\gamma$ on temperature so that the change in total energy equals the net predicted fluxes).
-  \item \textbf{Four runs}, identical in everything else: \R{1} control (new outputs, no schemes), \R{2} + mass, \R{3} + mass and moisture,
-  \R{4} + mass, moisture and energy. Comparing \R{2}--\R{4} with \R{1}, rather than with \R{0}, isolates the effect of the physics from the effect of fine-tuning itself.
-  \item \textbf{Adaptation.} GraphCast lives on fixed pressure levels and has no surface-pressure output. On fixed levels, conserving dry-air mass
-  is equivalent to keeping global water vapour constant. With the moisture scheme on top, global precipitation then equals global evaporation every 6\,h.
-\end{enumerate}
-
-\paragraph{Training.}
-Training used 2010--2014 and validation 2015, on one H100 per run. A first schedule with mostly single-step training improved one-step skill by 5\%
-but made 5-day forecasts 15\% worse than \R{0}. A diagnostic run showed that the fluxes were not responsible: single-step training undoes GraphCast's original multi-step training,
-which had taught it how to handle uncertainty over several days. The final schedule first trains only the new flux channels (1{,}500 steps, rest frozen; \R{1} stays identical to \R{0}),
-then fine-tunes the whole model on 2-, 4- and 8-step rollouts (4{,}000 steps, learning rate $3\times10^{-6}$).
-
-\subsection{Follow-up methods}
-\label{sec:follow-method}
-The first results (Section~\ref{sec:res-physics}) showed that the only improvement came from less smoothing, and that PBC hurt because it pulls toward the mean.
-We therefore tested three methods aimed directly at the tails and at smoothing, and re-ran everything on a larger event set.
-
-\paragraph{Tail quantile mapping (QM, TailQM, TailQM-reg).}
-Instead of correcting the \emph{mean} error, quantile mapping corrects the \emph{distribution}~\cite{cannon2015qm}: a forecast as warm as the model's own
-97th percentile is replaced by ERA5's 97th percentile. If the model is too smooth, its distribution is too narrow, and the mapping \emph{widens} it, the
-opposite of what a regression does. We use the same hindcasts and truth as PBC. For every grid cell and lead day, the quantiles of the hindcasts and of ERA5 are
-estimated from the four 6\,h steps of that day and the $3\times3$ neighbouring cells pooled (about 2{,}000 values per fit), at 25 levels from 0.1\% to 99.9\%.
-Beyond the outermost levels the last offset is kept, so a forecast beyond anything in training can still be moved.
-\textbf{QM} maps every value. \textbf{TailQM} maps only the tails: the correction is phased in linearly from the 85th to the 95th percentile (and, for temperature, from
-the 15th to the 5th, for cold records), so typical values stay as \R{0}. \textbf{TailQM-reg} learns TailQM only from hindcasts that started in the same K-means
-regime as the forecast, in the event's sector (at least 15 hindcasts, otherwise all), because a model's error can depend on the circulation.
-
-\paragraph{Sharpness-preserving fine-tune (\R{5}).}
-\R{5} is the control \R{1} trained with a different loss, everything else identical. It starts from \R{1}'s weights after the flux warm-up,
-so the two differ \emph{only} in the loss of the 2-, 4- and 8-step stages. Following Subich et al.~\cite{subich2025amse}, write the squared error of a field
-through its means $m$, standard deviations $s$ and correlation $r$ with the truth:
-\begin{gather*}
-\mathrm{MSE} = (m_f-m_t)^2 + (s_f-s_t)^2 + 2\,s_f s_t\,(1-r),\\
-\mathrm{AMSE} = (m_f-m_t)^2 + (s_f-s_t)^2 + 2\,\max(s_f,s_t)^2\,(1-r).
-\end{gather*}
-Under MSE an uncertain forecast ($r<1$) lowers its loss by shrinking $s_f$, i.e.\ by smoothing; under AMSE the last term no longer shrinks, so smoothing only costs.
-Subich et al.\ apply this per spherical-harmonic wavenumber. We use a grid version: AMSE of each field plus the average AMSE of its east--west and north--south
-neighbour differences, which carry the small-scale detail that smoothing removes first. Validation keeps plain MSE, so all runs are comparable.
-
-\paragraph{Perturbed-start ensemble.}
-GraphCast\_small is deterministic, so an ensemble needs different starting states. Each of 20 members starts from \R{0}'s initial state plus
-$\pm\alpha\,(S_a - S_b)$, where $S_a, S_b$ are two real ERA5 states from 2016--2019 at the same time of year ($\pm6$ days of the event's calendar date). The difference of two real states
-is physically balanced and has realistic patterns; pairs $\pm$ make the perturbations average to zero; \R{0} itself is the 21st member.
-We tried $\alpha = 0.1$ and $0.2$. The record probability is the share of members breaking the record, scored as in Phase~4's probabilistic check.
-
-\paragraph{The extended event set (102 events).}
-\label{sec:ext-method}
-To test whether results on 14 events generalise, we repeated Steps 1--4 for 2021 and 2022 with identical settings, and selected the record-shattering events of
-2020--2022 that pass the same rules as Step 5, largest first, at most 15 heat, 8 cold and 10 wind per year, plus the 14 original case studies.
-This gives \textbf{102 events} (47 heat, 23 cold, 32 wind; 96 record-shattering) and \textbf{64{,}955 record cell-times}, six times the original set
-(map of the 2021 events in Figure~\ref{fig:events2021}). The Isolation Forests were fitted on each year's own events. As a check, fitting them on 2020 only and scoring
-2021--2022 against this fixed yardstick reproduces 94\% of the record-shattering events, and all 65 events selected from 2021--2022 are record-shattering under both
-definitions (Table~\ref{tab:yardstick}). All models (\R{0}, \R{1}, \R{4}, \R{5}) were run on the 408 forecasts, and the corrections were re-learned from
-2018--2019 hindcasts (about 42 starts per event).
-
-% =====================================================================
-\section{Results}
-\label{sec:results}
-
-\subsection{Baseline: GraphCast\_small forecasts records as too mild}
-\label{sec:res-base}
-Table~\ref{tab:baseline} and Figure~\ref{fig:baseline} reproduce Zhang et al.'s finding on the 14 events. Every kind of record is forecast as too
-mild, and the shortfall grows from 1--2 units one day ahead to 5--7 units a week ahead. The hit rate falls accordingly: 65\% of heat records are
-forecast one day ahead, but only 28\% a week ahead, and almost no wind records are forecast a week ahead. The error grows with the exceedance:
-record-shattering heat events are underestimated by 3.3\,K on average, ordinary heat records by 1.1\,K. Events differ strongly. The Levant heatwave is
-forecast almost perfectly even 7 days ahead (Figure~\ref{fig:eventmap}), while one South American cold event is never forecast as a record.
-On ordinary days the same model is very skilful (2\,m temperature RMSE 0.68\,K at 1 day), so the weakness is specific to the extremes.
-The same pattern holds on the 102 events (Table~\ref{tab:baseline}, last rows): heat records are $-0.85$\,K too mild one day ahead and $-5.14$\,K a week ahead.
+Table~\ref{tab:systems} summarises the compared systems and Figure~\ref{fig:where} shows where each of them acts. The physics runs and \R{5} change the model's weights and act
+at every 6\,h step, while PBC and TailQM change the finished 2\,m temperature and 10\,m wind, the very fields that are scored.
 
 \begin{table}[!htbp]
-\caption{Baseline \R{0}: intensity error (negative = too mild) / hit rate on the record cell-times, by forecast start before the peak.}
-\label{tab:baseline}
-\centering\small
-\begin{tabular}{llcccc}
+\caption{The systems compared. All forecasts start from ERA5 at 00\,UTC and run 40 steps (10 days).}
+\label{tab:systems}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{1.55cm}p{2.9cm}p{2.75cm}p{2.35cm}p{3.35cm}}
 \toprule
-& Start before the peak & $-1$\,d & $-3$\,d & $-5$\,d & $-7$\,d \\
+System & What changes & Learned from & Origin & Adaptation \\
 \midrule
-\multirow{3}{*}{14 events} & Heat (K)    & $-1.14$ / 65\% & $-2.10$ / 50\% & $-3.68$ / 33\% & $-5.18$ / 28\% \\
-& Cold (K)    & $-1.98$ / 42\% & $-2.24$ / 41\% & $-5.48$ / 22\% & $-5.58$ / 20\% \\
-& Wind (m/s)  & $-1.60$ / 42\% & $-2.33$ / 35\% & $-3.86$ / 19\% & $-7.49$ / \phantom{0}3\% \\
-\midrule
-\multirow{3}{*}{102 events} & Heat (K)    & $-0.85$ / 72\% & $-1.41$ / 61\% & $-2.49$ / 47\% & $-5.14$ / 24\% \\
-& Cold (K)    & $-1.32$ / 58\% & $-2.02$ / 39\% & $-2.61$ / 42\% & $-3.75$ / 30\% \\
-& Wind (m/s)  & $-1.35$ / 46\% & $-2.33$ / 28\% & $-3.66$ / 22\% & $-5.80$ / 14\% \\
+\R{0} & nothing (original model) & ERA5 1979--2015 & \cite{lam2023graphcast} & -- \\
+\R{1} control & all weights fine-tuned; 7 flux outputs added & ERA5 2010--14 & -- & isolates the effect of fine-tuning \\
+\R{2}, \R{3}, \R{4} & as \R{1} + schemes (\ref{eq:mass})--(\ref{eq:energy}) after every step & ERA5 2010--14 + fluxes & Sha et al.~\cite{sha2025conservation} & pressure levels, specific humidity, top at 50\,hPa; fine-tuned, not trained from scratch \\
+\R{5} & as \R{1}, loss = AMSE (\ref{eq:amse}) & ERA5 2010--14 & Subich et al.~\cite{subich2025amse} & grid version instead of spherical harmonics \\
+PBC & \R{0}'s 2\,m temperature and 10\,m wind after the run, eq.~(\ref{eq:pbc}) & \R{0} hindcasts 2016--19 vs ERA5 & Guan et al.~\cite{guan2026pbc} & deterministic, 1--10 days, 4 years \\
+TailQM (-reg) & same, only in the tails, eq.~(\ref{eq:tailqm}) & same hindcasts & quantile mapping~\cite{panofsky1958,wood2004,gudmundsson2012} & tail weights, local pooling, per lead day, optional regime conditioning \\
+Ensemble & \R{0} from 20 perturbed starts, eq.~(\ref{eq:ens}) & ERA5 state differences & random field perturbations~\cite{magnusson2009} & $\alpha=0.1$, $\pm$ pairs \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \begin{figure}[!htbp]
 \centering
-\includegraphics[width=0.9\linewidth]{R0_by_start.png}
-\caption{Baseline \R{0} on the 14 events by forecast start: intensity error (top) and record hit rate (bottom), separately for record-shattering (blue) and ordinary
-record events (orange). For heat, the record-shattering events degrade much faster with lead time.}
-\label{fig:baseline}
+\begin{tikzpicture}[font=\scriptsize,node distance=4mm,
+  box/.style={draw,rounded corners=2pt,align=center,minimum height=9mm,fill=#1},box/.default=white,
+  tag/.style={draw,rounded corners=2pt,align=left,fill=#1,inner sep=3pt},>={Stealth}]
+  \node[box=blue!10] (ini) {ERA5 state\\at start (00\,UTC)};
+  \node[box=gray!10,right=7mm of ini,minimum width=3.2cm] (step) {GraphCast step\\(6\,h, weights $\theta$)};
+  \node[box=gray!10,right=7mm of step] (out) {raw forecast\\2\,m $T$, 10\,m wind};
+  \node[box=gray!10,right=7mm of out] (post) {final forecast};
+  \node[box=red!10,right=7mm of post] (score) {scored on\\record cells};
+  \draw[->] (ini) -- (step); \draw[->] (step) -- (out); \draw[->] (out) -- (post); \draw[->] (post) -- (score);
+  \draw[->] ([xshift=-4mm]step.north east) -- ++(0,3mm) -| node[pos=0.25,above]{output fed back as input, $\times40$} ([xshift=4mm]step.north west);
+  \node[tag=orange!20,below=6mm of step,text width=3.3cm] (phys) {\textbf{\R{2}--\R{4}}: after each step, rescale global humidity, precipitation, level temperature (not 2\,m $T$ or wind)\\
+  \textbf{\R{1}, \R{5}}: new weights $\theta$ (fine-tuned; \R{5} with another loss)};
+  \node[tag=green!20,below=6mm of post,text width=3.6cm,xshift=2mm] (stat) {\textbf{PBC, TailQM}: change 2\,m $T$ and 10\,m wind of the finished \R{0} forecast, learned from 2016--19 hindcasts};
+  \node[tag=blue!15,below=6mm of ini,text width=1.9cm] (ens) {\textbf{Ensemble}: perturb the start, 21 runs of \R{0}};
+  \draw[->,dashed] (phys) -- (step); \draw[->,dashed] (stat.north) -- (out.south east); \draw[->,dashed] (ens) -- (ini);
+\end{tikzpicture}
+\caption{Where each system acts. The physics runs and \R{5} change the model and act inside every 6-hour step; the statistical corrections act once on the finished
+forecast, directly on the scored near-surface fields.}
+\label{fig:where}
 \end{figure}
 
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=\linewidth]{heat-025.png}
-\caption{Example case study: the Levant heatwave of 4~September 2020 (heat-025). Left: ERA5 at the peak; then GraphCast\_small forecasts started 1, 3, 5 and 7 days earlier.
-Circles mark record cells. This event is well forecast at all leads; most others are not.}
-\label{fig:eventmap}
-\end{figure}
+The fine-tuning was performed in the following way. The decoder of GraphCast\_small was extended by 7 flux outputs (existing weights copied, new ones initialised at zero, so at
+the start the model forecasts exactly as \R{0}). The schemes run inside the autoregressive loop and the loss is computed after them, so the network learns to work with the
+constraints. Training used AdamW, batch 4 and one H100 per run on ERA5 2010--2014 with validation on 2015: stage 1 trains only the new flux channels for 1{,}500 single steps,
+and stages 2--4 fine-tune all weights on 2-, 4- and 8-step rollouts (1{,}000\,+\,1{,}500\,+\,1{,}500 steps, learning rate $3\times10^{-6}$). An earlier schedule of mostly single
+steps improved 6-hour skill but made 5-day forecasts 15\% worse, as it undid GraphCast's multi-step training. \R{1}--\R{4} are identical except for the schemes, so
+\R{2}--\R{4} are judged against \R{1}, and \R{1} against \R{0}. \R{5} starts from \R{1}'s weights after stage 1 and differs only in the loss of stages 2--4.
 
-\FloatBarrier
-\subsection{Do the schemes work, and do they do harm? Ordinary weather}
-\label{sec:res-ordinary}
-Before asking whether the physics helps records, we check that the schemes work and do not degrade everyday forecasts, as Sha et al.\ claim
-(the statistical corrections are checked on ordinary weather in Section~\ref{sec:res-pbc}).
+For the statistical corrections \R{0} was run from 00\,UTC on every day within $\pm7$ days of each forecast's calendar date in 2016--2019 (60 hindcasts per start, 781 distinct
+runs for the 14 events; 2018--2019 only, 30 per start, for the 102 events). The 2020--2022 truth is never used to fit them.
 
-\paragraph{The budgets close.}
-Each scheme closes its budget to rounding level in 4-step forecasts: the largest relative gap falls from $1.8\times10^{-5}$ to $2.2\times10^{-7}$ for mass, from
-$6.8\times10^{-3}$ to $2.3\times10^{-7}$ for moisture and from $8.2\times10^{-5}$ to $2.4\times10^{-7}$ for energy. On the 2015 validation (Table~\ref{tab:val}) mass and moisture
-cost nothing relative to the control \R{1}, while energy costs about 5 points more at 5 days. The energy cost appears before any training of the backbone, so it comes from the predicted
-fluxes: small systematic errors in their global totals shift the global temperature every step, and the shifts accumulate.
+Each event is forecast from 00\,UTC on 1, 3, 5 and 7 days before its peak (408 forecasts for 102 events), on the event box (record cells plus a 5$^\circ$ margin), and every
+system is scored on the same record cell-times. Apart from the intensity error and the hit rate (\SSref{sec:records}), all land cell-times of the box are counted as hits $H$, misses
+$M$ and false alarms $F$ (forecast beyond the threshold, truth not), giving
+\begin{equation}
+\text{hit rate}=\frac{H}{H+M},\quad
+\text{precision}=\frac{H}{H+F},\quad
+\text{freq.\ bias}=\frac{H+F}{H+M},\quad
+\mathrm{CSI}=\frac{H}{H+M+F},
+\label{eq:scores}
+\end{equation}
+where the critical success index (CSI)~\cite{wilks2011statistical} counts misses and false alarms equally and a frequency bias of 1 means as many forecast records as observed.
+Scores are averaged over all record cell-times of a kind and start. Comparisons are paired, and as cells within an event are correlated, uncertainty is estimated by a
+bootstrap over whole events~\cite{efron1994bootstrap} (5{,}000 resamples); a change is called \emph{consistent} when its 95\% range excludes zero. Everyday skill is checked with
+10-day forecasts from 52 weekly dates of 2020 (latitude-weighted RMSE and \emph{activity}, the forecast spatial standard deviation divided by ERA5's) and, for the
+corrections, with RMSE over all cells and times of the event boxes.
+
+\subsection{Results description}
+\label{sec:results}
+The selected approaches were firstly evaluated in terms of the baseline. Table~\ref{tab:baseline} reproduces the finding of Zhang et al.~\cite{zhang2026records}. Every kind of
+record is forecast as too mild, the shortfall grows with lead time (heat: $-0.85$\,K one day ahead, $-5.14$\,K a week ahead on 102 events) and hit rates fall to 14--30\% a week
+ahead. Record-shattering heat events are underestimated by 3.3\,K on average on the 14 events and ordinary heat records by 1.1\,K, while on ordinary days the same model is very
+skilful (2\,m temperature RMSE 0.68\,K at one day). Thus, the weakness is specific to extremes.
 
 \begin{table}[!htbp]
-\caption{Validation on 2015 (normalised squared error on the core variables; lower = better).}
+\caption{Baseline \R{0}: intensity error (negative = too mild) / hit rate on the record cell-times, by forecast start before the peak}
+\label{tab:baseline}
+\centering\small
+\begin{tabular}{llcccc}
+\toprule
+& & $-1$\,d & $-3$\,d & $-5$\,d & $-7$\,d \\
+\midrule
+\multirow{3}{*}{14 events} & Heat (K)    & $-1.14$ / 65\% & $-2.10$ / 50\% & $-3.68$ / 33\% & $-5.18$ / 28\% \\
+& Cold (K)    & $-1.98$ / 42\% & $-2.24$ / 41\% & $-5.48$ / 22\% & $-5.58$ / 20\% \\
+& Wind (m/s)  & $-1.60$ / 42\% & $-2.33$ / 35\% & $-3.86$ / 19\% & $-7.49$ / \phantom{0}3\% \\
+\midrule
+\multirow{3}{*}{102 events} & Heat (K)    & $-0.85$ / 71\% & $-1.41$ / 61\% & $-2.49$ / 47\% & $-5.14$ / 24\% \\
+& Cold (K)    & $-1.32$ / 58\% & $-2.02$ / 39\% & $-2.61$ / 42\% & $-3.75$ / 30\% \\
+& Wind (m/s)  & $-1.35$ / 45\% & $-2.33$ / 28\% & $-3.67$ / 22\% & $-5.80$ / 14\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Before discussing the records it was verified that the schemes work and do not degrade everyday forecasts. Each scheme closes its budget to rounding level (largest relative gap in
+4-step forecasts: mass $1.8\times10^{-5}\to2.2\times10^{-7}$, moisture $6.8\times10^{-3}\to2.3\times10^{-7}$, energy $8.2\times10^{-5}\to2.4\times10^{-7}$). On the 2015
+validation (Table~\ref{tab:val}) mass and moisture cost nothing relative to \R{1}, while energy costs 4.6 points more at 5 days. This cost appears already in stage~1, before the
+backbone is trained, so it comes from the predicted fluxes. On 52 ordinary dates of 2020 (Figure~\ref{fig:ordinary}) several things can be noticed. First of all, \R{1} is better
+than \R{0} at one day, 1--2.5\% worse at 3--5 days and equal by 7--10 days. In addition, \R{2} and \R{3} stay within about 1 point of \R{1} and remove a real drift, as \R{0}
+moistens the atmosphere by 1.55\% in 10 days and \R{2}--\R{4} hold it at 0.15\%. Finally, \R{4}'s 2\,m temperature error is 6.8\% higher than \R{0}'s at 5 days and 11.3\% at
+10 days, while \R{5} keeps the forecasts as sharp as reality (activity 0.96--1.01 against 0.92--0.97 for \R{0}) but costs 4--6\% RMSE at 3--7 days.
+
+\begin{table}[!htbp]
+\caption{Validation on 2015: normalised squared error on the core variables (lower = better)}
 \label{tab:val}
 \centering\small
 \begin{tabular}{lccc}
@@ -479,370 +463,245 @@ fluxes: small systematic errors in their global totals shift the global temperat
 \end{tabular}
 \end{table}
 
-\paragraph{52 ordinary dates.}
-We then checked everyday skill with 10-day forecasts from 52 weekly dates of 2020, scored globally with 95\%
-bootstrap intervals over the dates (Figure~\ref{fig:ordinary}, Table~\ref{tab:ordinary}).
-\begin{itemize}[leftmargin=*]
-  \item \textbf{Fine-tuning trades lead times.} \R{1} beats \R{0} at 1 day on every variable (wind and 850\,hPa temperature on 100\% of dates), is 1--2.5\% worse at
-  3--5 days for temperature and wind, and returns to \R{0}'s level by 7--10 days.
-  \item \textbf{Mass and moisture are free.} \R{2} and \R{3} stay within about 1 percentage point of \R{1} at every lead time; anomaly correlation agrees to 0.01.
-  They also fix a real drift: \R{0} slowly moistens the atmosphere, reaching +1.55\% global water vapour after 10 days. \R{2}--\R{4} hold it at +0.15\%,
-  which is ERA5's own natural variation.
-  \item \textbf{Energy is not free.} \R{4} is the worst of \R{0}--\R{4} at 3--7 days on every variable; its 2\,m temperature error is +6.8\% at 5 days and +11.3\% at 10 days
-  and worse than \R{0} on every one of the 52 dates at 3 and 5 days. Its total energy ends furthest from ERA5's
-  ($+1.6\times10^{-3}$ relative), the opposite of the scheme's intent. Its temperature fields become \emph{noisier} than reality (activity 1.08 at 10 days) while its pressure fields
-  become the smoothest.
-\end{itemize}
-
-\begin{table}[!htbp]
-\caption{Ordinary weather, 52 dates of 2020: RMSE change against \R{0} (negative = better), and global water vapour of the forecast vs.\ ERA5 at 10 days.}
-\label{tab:ordinary}
-\centering\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccc}
-\toprule
-RMSE change vs.\ \R{0} & 1 day & 3 days & 5 days & 10 days \\
-\midrule
-2\,m temp.: \R{1} / \R{2} / \R{3} / \R{4} / \R{5} & $-0.3/-0.2/-0.3/+0.2/+0.8$\% & $+1.7/+2.4/+2.0/+3.8/+3.8$\% & $+1.6/+2.4/+2.0/+6.8/+5.0$\% & $+1.4/+2.4/+2.0/+11.3/+3.8$\% \\
-z500: \R{1} / \R{4} / \R{5} & $-0.4/+3.4/-1.7$\% & $+0.9/+5.3/+2.8$\% & $-0.8/+1.9/+4.2$\% & $-1.1/-0.5/+4.7$\% \\
-10\,m u-wind: \R{1} / \R{4} / \R{5} & $-1.9/-1.4/+0.6$\% & $+1.1/+3.2/+5.9$\% & $+1.5/+3.3/+6.7$\% & $+0.8/+0.7/+5.7$\% \\
-\midrule
-Water vapour at 10 d & \R{0} +1.55\% & \R{1} +0.95\% & \R{2}--\R{4} +0.15\% & \R{5} +2.12\% \\
-\bottomrule
-\end{tabular}}
-\end{table}
-
 \begin{figure}[!htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{ordinary_skill.png}
-\caption{Ordinary weather on 52 dates of 2020. Left and centre: RMSE change against \R{0} for 500\,hPa height and 2\,m temperature, with 95\% bootstrap ranges.
-Right: global water vapour of each forecast relative to ERA5. GraphCast\_small (\R{0}) drifts moist; the mass scheme (\R{2}--\R{4}) removes the drift.}
+\includegraphics[width=0.9\linewidth]{ordinary_skill.png}
+\caption{52 ordinary dates of 2020. Left, centre: RMSE change against \R{0} for 500\,hPa height and 2\,m temperature (95\% bootstrap ranges). Right: global water vapour
+relative to ERA5; \R{0} drifts moist, the mass scheme (\R{2}--\R{4}) removes the drift.}
 \label{fig:ordinary}
 \end{figure}
 
-So mass and moisture conservation fix a genuine drift for free; whether that helps \emph{records} is the question of Section~\ref{sec:res-physics}.
-
-\FloatBarrier
-\subsection{Remedy 1: statistical correction makes records worse}
-\label{sec:res-pbc}
-On ordinary weather in the event boxes, the corrections work as intended: with PBC, box-wide RMSE falls from 2.62 to 2.57\,K for temperature and from
-1.78 to 1.62\,m/s for wind. On the records, however, they do not help (Table~\ref{tab:pbc}, Figure~\ref{fig:pbc}). Debias changes little.
-Persistence and PBC make heat records much worse: at $-7$\,d the heat error goes from $-5.18$\,K to $-7.49$\,K with PBC, and the hit rate falls from 28\% to 5\%.
-The worsening at $-5$\,d holds in 5 of 5 heat events under bootstrapping and leave-one-out; Debias is the only correction with a small consistent gain, for wind (+0.2--0.3\,m/s).
-The correction is learned from mostly ordinary days by minimising average error, so for an uncertain forecast it moves toward the usual conditions, exactly the wrong direction when something unprecedented happens.
+The main comparison was performed on the 102 events and is depicted in Table~\ref{tab:main}, with the dependence on record size and the spread over events in
+Figures~\ref{fig:ext} and~\ref{fig:robust}. The 14 case studies gave the same signs everywhere except the two cases discussed below.
 
 \begin{table}[!htbp]
-\caption{Intensity error on record cell-times of the 14 events with the statistical corrections, starts $-5$\,d / $-7$\,d (negative = too mild).}
-\label{tab:pbc}
-\centering\small
-\begin{tabular}{lcccc}
-\toprule
- & \R{0} & Debias & Persistence & PBC \\
-\midrule
-Heat (K)   & $-3.68$ / $-5.18$ & $-3.98$ / $-5.34$ & $-5.80$ / $-9.64$ & $-4.89$ / $-7.49$ \\
-Cold (K)   & $-5.48$ / $-5.58$ & $-5.20$ / $-5.35$ & $-5.58$ / $-7.17$ & $-5.39$ / $-6.26$ \\
-Wind (m/s) & $-3.86$ / $-7.49$ & $-3.53$ / $-7.21$ & $-5.62$ / $-8.57$ & $-4.58$ / $-7.89$ \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{comparison_bias_vs_exceedance.png}
-\caption{Intensity error against observed exceedance on the 14 events, averaged over starts, for \R{0} and the three corrections. All curves slope downward: the
-bigger the record, the larger the shortfall. Persistence and PBC shift heat further from zero.}
-\label{fig:pbc}
-\end{figure}
-
-\paragraph{The probabilistic view helps.}
-Turning forecasts into probabilities of breaking the record changes the picture (Figure~\ref{fig:prob}). Every version beats \R{0}'s yes/no forecast
-on the Brier score (skill 0.05--0.34), but most of the gain comes from adding uncertainty alone: ``\R{0} + spread'' is the best heat forecast.
-Probabilities are reliable for heat, overconfident for cold and too cautious for wind with Persistence and PBC. At a 20\% warning level, the share of
-heat records caught 5 days ahead rises from 30\% to 65\%, while the share of correct warnings falls from 66\% to 41\%, a classical trade-off between
-missed events and false alarms~\cite{gneiting2007probabilistic}.
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{record_probability.png}
-\caption{Probabilistic check on the 14 events. Top: Brier skill relative to \R{0}'s yes/no forecast ($>0$ = better). Bottom: reliability diagrams; points on the diagonal mean the
-forecast probabilities are honest. Adding a learned spread helps everywhere; the correction itself adds little beyond that.}
-\label{fig:prob}
-\end{figure}
-
-\FloatBarrier
-\subsection{Remedy 2: conservation schemes on the records}
-\label{sec:res-physics}
-On the 14 events (Figure~\ref{fig:physics}), \R{2} and \R{3} are indistinguishable from the control \R{1}: changes are mostly within $\pm0.15$\,K or m/s.
-\R{4} is consistently worse from $-1$ to $-5$\,d: for example, cold at $-3$\,d by $-0.45$\,K (in 4 of 4 events), wind at $-3$\,d by $-0.46$\,m/s (5 of 5) and heat at $-5$\,d
-by $-0.90$\,K, with hit rates falling by up to 10--14 points. The fine-tuning shared by all physics runs (\R{1} vs.\ \R{0}) does improve heat at long leads: at $-7$\,d the heat error goes from
-$-5.18$ to $-4.11$\,K and the hit rate from 28\% to 37\%; record-shattering heat improves from $-3.34$ to $-2.98$\,K on average. Cold and wind are mixed.
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.85\linewidth]{comparison_physics_bias_vs_exceedance.png}
-\caption{Intensity error against exceedance on the 14 events for \R{0} and the physics runs. \R{1}--\R{3} lie on top of each other (the physics changes nothing) and above \R{0} for heat
-(the fine-tuning helps); \R{4} (energy) is the worst for heat and cold.}
-\label{fig:physics}
-\end{figure}
-
-\paragraph{Why does fine-tuning help heat? Sharpness.}
-Figure~\ref{fig:sharp} measures how detailed the forecasts are in the event boxes. \R{0} becomes steadily smoother up to day 7 (2\,m temperature
-activity 0.944), while the fine-tuned runs stay near 0.97. A smoother forecast cannot reach a record value, so the fine-tuned runs, which blur less,
-get closer to the records. This is consistent with the hedging explanation in Section~\ref{sec:overview}, and motivated the follow-ups.
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.8\linewidth]{sharpness.png}
-\caption{Sharpness in the 14 event boxes: spatial standard deviation of the forecast divided by that of ERA5 (1 = as detailed as reality). \R{0} smooths its
-temperature forecasts up to day 7; the fine-tuned runs keep more detail. \R{4} has the smoothest wind.}
-\label{fig:sharp}
-\end{figure}
-
-\FloatBarrier
-\subsection{Follow-up experiments on the 14 events}
-\label{sec:res-follow}
-
-\paragraph{Tail quantile mapping helps where PBC hurt.}
-Matching the distribution instead of the mean reverses the sign of the correction (Figure~\ref{fig:tail14}). QM and TailQM bring cold and wind records closer at every start
-(cold +0.9 to +1.3\,K in every event, wind +0.3 to +0.9\,m/s in all but one event-start) and heat at $-1$ and $-3$\,d (+0.7 and +0.6\,K); hit rates rise by 6--17 points.
-On record cells QM and TailQM are almost identical, as expected: record cells lie in the tails, where TailQM applies the full mapping.
-For heat at $-5$ and $-7$\,d the two are mixed and inconsistent, and for the largest heat records they are milder than \R{0}. TailQM-reg, learned within the same regime,
-improved heat a week ahead from $-5.18$ to $-4.12$\,K (hit rate 28\% to 41\%) on these 14 events. This gain did \emph{not} replicate on 102 events (Section~\ref{sec:res-ext}).
-The price is a 1--4\% higher box-wide RMSE: a wider distribution places some warm spots in the wrong place, which squared error penalises.
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{tail14.png}
-\caption{Tail quantile mapping on the 14 events: intensity error against exceedance for \R{0}, PBC, QM, TailQM and TailQM-reg. The distribution-matching corrections lie above \R{0}
-for cold and wind at every record size; PBC lies below.}
-\label{fig:tail14}
-\end{figure}
-
-\paragraph{The sharpness loss removes the blurring and helps wind.}
-\R{5} keeps almost the full detail of reality at every lead time: globally its activity is 0.96--1.01 for all variables, against 0.92--0.97 for \R{0},
-and in the event boxes its wind detail stays at 0.97--1.02 (Figure~\ref{fig:r5}a). On the 14 events it brought wind records a week ahead from $-7.24$ to $-5.16$\,m/s
-against \R{1} (better in all 5 events), but did not help heat or cold (heat at $-7$\,d $-4.93$ against \R{1}'s $-4.11$\,K). On ordinary weather the sharper forecasts cost
-4--6\% RMSE at 3--7 days (Table~\ref{tab:ordinary}, Figure~\ref{fig:r5}b): a correctly sized feature in a slightly wrong place is penalised twice by squared error.
-Having no conservation scheme, \R{5} also drifts the most in global water vapour (+2.1\% at 10 days).
-
-\begin{figure}[!htbp]
-\centering
-\begin{subfigure}[b]{0.49\linewidth}\includegraphics[width=\linewidth]{sharpness_r5.png}\caption{}\end{subfigure}\hfill
-\begin{subfigure}[b]{0.49\linewidth}\includegraphics[width=\linewidth]{sharp14.png}\caption{}\end{subfigure}
-\caption{The sharpness-preserving fine-tune \R{5} on the 14 events. (a) Sharpness in the event boxes for \R{0}, \R{1} and \R{5}: \R{5}'s wind stays as detailed as ERA5.
-(b) Intensity error against exceedance: \R{5} is closest to the wind records, especially the largest ones, but not to heat records.}
-\label{fig:r5}
-\end{figure}
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{ordinary_skill_r5.png}
-\caption{Ordinary weather on 52 dates with \R{5}: RMSE change against \R{0} for 500\,hPa height and 2\,m temperature, and global water vapour.
-\R{5}'s sharper forecasts cost 4--5\% RMSE from day 3; without a mass scheme its water vapour drifts more than \R{0}'s.}
-\label{fig:ordinary_r5}
-\end{figure}
-
-\paragraph{The ensemble gives useful warnings, but its mean is the smoothest forecast of all.}
-With $\alpha=0.1$ the ensemble's record probabilities beat \R{0}'s yes/no forecast for every kind and start (Brier skill 0.05--0.40; Figure~\ref{fig:ens}).
-It is the best probability method for cold from 3 days out (0.40 a week ahead against 0.14 for \R{0}+spread and 0.27 for PBC) and for wind a week ahead, while
-\R{0}+spread remains better for heat at 1--5 days (0.22--0.25 against 0.15--0.18). Its warnings are more often right (heat at $-7$\,d: 57\% of warnings at $\geq$20\% were records,
-against 25\% and 30\%), but it warns fewer records (19\% against 54\% and 39\%), and its reliability curves lie above the diagonal for heat and wind: when it says 20\%, records happen
-about 40\% of the time. All members share the model's mild bias, so they miss records together. Its spread is too small (spread/error 0.69--0.93); with $\alpha=0.2$ the
-spread is realistic (0.92--1.25) but the perturbations damage the forecast and every probability score drops. The ensemble \emph{mean} is far milder than \R{0} on records
-(heat at $-7$\,d $-8.53$ against $-5.18$\,K, hit rate 5\% against 28\%): averaging members that place the warmest spots differently cancels the peaks, the hedging effect made visible.
-
-\begin{figure}[!htbp]
-\centering
-\begin{subfigure}[b]{0.62\linewidth}\includegraphics[width=\linewidth]{ensemble.png}\caption{}\end{subfigure}\hfill
-\begin{subfigure}[b]{0.37\linewidth}\includegraphics[width=\linewidth,trim=0 0 1200 0,clip]{ensmean14.png}\caption{}\end{subfigure}
-\caption{Perturbed-start ensemble ($\alpha=0.1$, 21 members) on the 14 events. (a) Brier skill against \R{0}'s yes/no forecast, compared with Phase~4's \R{0}+spread and PBC (top),
-and the ensemble's reliability (bottom). (b) Heat: intensity error against exceedance of the ensemble mean, which is milder than \R{0} at every record size.}
-\label{fig:ens}
-\end{figure}
-
-\FloatBarrier
-\subsection{Replication on 102 events of 2020--2022}
-\label{sec:res-ext}
-With 23--47 events per kind, the event-level uncertainty ranges become meaningful. Table~\ref{tab:summary} summarises the changes against \R{0}.
-
-\paragraph{Models.}
-The fine-tuning gain for heat a week ahead replicates almost exactly: \R{1} improves it from $-5.14$ to $-4.12$\,K (+1.01\,K, consistent; hit rate 24\% to 31\%), against $-5.18$ to
-$-4.11$\,K on 14 events. \R{1} also gives small consistent gains for cold and wind 1--3 days ahead (+0.1 to +0.3). \R{4} is behind its own control almost everywhere
-(heat $-7$\,d: $-4.78$ against \R{1}'s $-4.12$\,K; cold $-7$\,d: $-4.54$ against $-3.99$\,K), confirming that energy conservation hurts records. \R{5} gives the broadest small gains:
-the best wind 1--3 days ahead (+0.30 and +0.41\,m/s; hit rate +8 points; only 1 of 32 events worse one day ahead) and better heat hit rates at every start (+2 to +6 points),
-but its large 7-day wind gain on 14 events does \emph{not} replicate (+0.25\,m/s, inconsistent), and its cold hit rate a week ahead is lower (Figure~\ref{fig:ext_models}).
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{ext_models.png}
-\caption{102 events: intensity error against exceedance for \R{0}, \R{1}, \R{4} and \R{5}. \R{1} and \R{5} lie above \R{0} for heat at every record size; \R{5} is closest for wind;
-\R{4} is the worst for heat and cold.}
-\label{fig:ext_models}
-\end{figure}
-
-\paragraph{Corrections.}
-The extended set settles the post-processing question (Figures~\ref{fig:ext_corr} and \ref{fig:ext_robust}). \textbf{PBC hurts records}: heat at $-7$\,d is 1.82\,K worse than \R{0}
-in 41 of 47 events (hit rate $-14$ points) and at $-5$\,d 0.89\,K worse in 36 of 47; cold and wind are consistently worse from 3--5 days. \textbf{TailQM helps nearly everywhere}:
-cold +0.66 to +0.84\,K at every start (at most 3 of 23 events worse), wind +0.45 to +0.65\,m/s at every start (at most 6 of 32 worse), heat +0.58 and +0.64\,K at $-1$ and $-3$\,d
-(at most 3 of 47 worse), with hit rates up by 8--19 points, and its curves lie above \R{0} at every record size, the largest records included. Conditioning on the regime
-adds a consistent gain only for heat at $-5$\,d (+0.52 against +0.20\,K). \textbf{Heat a week ahead remains unsolved by any correction} (TailQM +0.05\,K, inconsistent):
-most events improve, but a few lose several kelvin (Figure~\ref{fig:ext_robust}). The price of TailQM is a 4--5\% higher box-wide RMSE for temperature and 3--4\% for wind.
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{ext_corrections.png}
-\caption{102 events: intensity error against exceedance for \R{0}, PBC, TailQM and TailQM-reg. The tail corrections lie above \R{0} for every kind and record size; PBC lies below.}
-\label{fig:ext_corr}
-\end{figure}
-
-\begin{figure}[!htbp]
-\centering
-\includegraphics[width=0.92\linewidth]{ext_robust_corr.png}
-\caption{102 events, one dot per event: change of intensity error against \R{0} for PBC, TailQM and TailQM-reg, by start ($>0$ = closer to the record). PBC worsens most events from
-$-3$\,d on; TailQM improves almost all events except a few heat events a week ahead.}
-\label{fig:ext_robust}
-\end{figure}
-
-\begin{table}[!htbp]
-\caption{Summary on 102 events: change of intensity error against \R{0} (K or m/s; positive = closer to the record). Bold = consistent across events (95\% range excludes 0).}
-\label{tab:summary}
-\centering\small
+\caption{102 events: change against \R{0} of the intensity error (K or m/s; $>0$ = closer to the record) and, in brackets, of the hit rate (percentage points).
+Bold: best intensity change in each column (all values tied for best are bold). $^\ast$: consistent (95\% event-bootstrap range excludes 0). $n$: number of events where the change is negative (of 47 heat,
+23 cold, 32 wind events). The ensemble mean, run on 14 events only, is $-3.35$\,K for heat at $-7$\,d (hit rate $-23$).}
+\label{tab:main}
+\centering\scriptsize
+\setlength{\tabcolsep}{2.5pt}
 \resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccccccccc}
+\begin{tabular}{lccccccccc}
 \toprule
- & \multicolumn{4}{c}{Heat} & \multicolumn{3}{c}{Cold} & \multicolumn{3}{c}{Wind} \\
-\cmidrule(lr){2-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
- & $-1$\,d & $-3$\,d & $-5$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d \\
+& \multicolumn{3}{c}{Heat (K)} & \multicolumn{3}{c}{Cold (K)} & \multicolumn{3}{c}{Wind (m/s)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Start & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d \\
 \midrule
-PBC (toward the mean) & \textbf{+0.10} & $-0.16$ & \textbf{$-$0.89} & \textbf{$-$1.82} & +0.02 & $-0.05$ & \textbf{$-$1.05} & \textbf{$-$0.09} & \textbf{$-$0.30} & \textbf{$-$0.40} \\
-TailQM (tails) & \textbf{+0.58} & \textbf{+0.64} & +0.20 & +0.06 & \textbf{+0.66} & \textbf{+0.84} & \textbf{+0.81} & \textbf{+0.61} & \textbf{+0.65} & \textbf{+0.45} \\
-TailQM-reg (tails, same regime) & \textbf{+0.57} & \textbf{+0.64} & \textbf{+0.52} & +0.05 & \textbf{+0.69} & \textbf{+0.79} & \textbf{+0.53} & \textbf{+0.62} & \textbf{+0.65} & \textbf{+0.44} \\
+\R{0} (absolute) & $-0.85$ (71\%) & $-1.41$ (61\%) & $-5.14$ (24\%) & $-1.32$ (58\%) & $-2.02$ (39\%) & $-3.75$ (30\%) & $-1.35$ (45\%) & $-2.33$ (28\%) & $-5.80$ (14\%) \\
 \midrule
-\R{1} (fine-tuning) & $-0.03$ & $-0.11$ & +0.09 & \textbf{+1.01} & \textbf{+0.11} & \textbf{+0.28} & $-0.24$ & \textbf{+0.09} & \textbf{+0.16} & $-0.23$ \\
-\R{4} (+ energy) & \textbf{$-$0.08} & \textbf{$-$0.18} & $-0.30$ & +0.36 & $-0.06$ & +0.04 & $-0.79$ & $-0.01$ & \textbf{$-$0.21} & $-0.11$ \\
-\R{5} (sharpness loss) & \textbf{+0.08} & \textbf{+0.12} & +0.27 & +0.52 & \textbf{+0.11} & \textbf{+0.19} & $-0.40$ & \textbf{+0.30} & \textbf{+0.41} & +0.25 \\
+\R{1} fine-tuned & $-0.03$ (0) & $-0.11$ ($-1$) & \textbf{+1.01}$^\ast$ (+7) & +0.11$^\ast$ (+3) & +0.28$^\ast$ (+5) & $-0.24$ ($-1$) & +0.09$^\ast$ (+2) & +0.16$^\ast$ (+3) & $-0.23$ ($-2$) \\
+\R{2} + mass & $-0.04$ (0) & $-0.15$$^\ast$ ($-2$) & +0.90$^\ast$ (+5) & +0.13$^\ast$ (+3) & +0.36$^\ast$ (+7) & $-0.07$ (0) & +0.09$^\ast$ (+2) & +0.13 (+3) & $-0.21$ ($-2$) \\
+\R{3} + moisture & $-0.03$ (0) & $-0.13$ ($-1$) & +0.94$^\ast$ (+5) & +0.12$^\ast$ (+3) & +0.34$^\ast$ (+7) & $-0.09$ ($-1$) & +0.09$^\ast$ (+2) & +0.12 (+3) & $-0.26$ ($-2$) \\
+\R{4} + energy & $-0.08$$^\ast$ ($-1$) & $-0.18$$^\ast$ ($-2$) & +0.36 (+4) & $-0.06$ ($-2$) & +0.04 ($-1$) & $-0.79$ ($-12$) & $-0.01$ (0) & $-0.21$$^\ast$ ($-2$) & $-0.11$ ($-5$) \\
+\R{5} sharpness loss & +0.08$^\ast$ (+2) & +0.12$^\ast$ (+3) & +0.52 (+6) & +0.11$^\ast$ (+2) & +0.19$^\ast$ (+5) & $-0.40$ ($-5$) & +0.30$^\ast$ (+8) & +0.41$^\ast$ (+8) & +0.25 (0) \\
+\midrule
+PBC & +0.10$^\ast$ (+2) & $-0.16$ ($-3$) & $-1.82$$^\ast$ ($-14$) & +0.02 ($-2$) & $-0.05$ ($-2$) & $-1.05$$^\ast$ ($-12$) & $-0.09$$^\ast$ ($-5$) & $-0.30$$^\ast$ ($-7$) & $-0.40$$^\ast$ ($-8$) \\
+\quad $n$ worse & 11 & 25 & 41 & 9 & 14 & 18 & 18 & 26 & 23 \\
+TailQM & \textbf{+0.58}$^\ast$ (+9) & \textbf{+0.64}$^\ast$ (+10) & +0.06 (+3) & +0.66$^\ast$ (+13) & \textbf{+0.84}$^\ast$ (+17) & \textbf{+0.81}$^\ast$ (+13) & +0.61$^\ast$ (+19) & \textbf{+0.65}$^\ast$ (+18) & \textbf{+0.45}$^\ast$ (+8) \\
+\quad $n$ worse & 0 & 3 & 9 & 1 & 0 & 3 & 1 & 1 & 6 \\
+TailQM-reg & +0.57$^\ast$ (+8) & \textbf{+0.64}$^\ast$ (+10) & +0.05 (+3) & \textbf{+0.69}$^\ast$ (+13) & +0.79$^\ast$ (+16) & +0.53$^\ast$ (+10) & \textbf{+0.62}$^\ast$ (+19) & \textbf{+0.65}$^\ast$ (+18) & +0.44$^\ast$ (+8) \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
-\FloatBarrier
-\paragraph{What did not replicate.}
-Two results that looked strong on 14 events were driven by a few events: TailQM-reg's +1.05\,K for heat a week ahead (+0.05 on 102 events) and \R{5}'s +2.1\,m/s for wind
-a week ahead (+0.25). Smoothing also matters less in the larger set: over the 102 event boxes \R{0}'s temperature activity stays at 0.98 up to day 7 (Figure~\ref{fig:ext_sharp}),
-against 0.94 on the 14 events. Fourteen events were enough to find the main effects, but not to trust effects at the longest lead times.
+Discussing the physics runs, several things can be noticed. First of all, mass and moisture conservation (\R{2}, \R{3}) stay within 0.2 units of their control \R{1} at every
+start, so the physics itself does nothing for records. Furthermore, energy conservation (\R{4}) is behind \R{1} almost everywhere (cold at $-7$\,d $-4.54$ against $-3.99$\,K,
+hit rate 18\% against 28\%). Finally, what helps is the fine-tuning shared by all runs: \R{1} brings heat a week ahead from $-5.14$ to $-4.12$\,K, consistently across events
+(29 of 47 better) and of the same size as on the 14 events ($-5.18\to-4.11$\,K).
+
+Considering the statistical corrections, PBC hurts records: heat at $-7$\,d is 1.82\,K worse than \R{0} in 41 of 47 events, cold is consistently worse from 5 days and wind at
+every start, while box-wide RMSE improves (wind $-8\%$). It does exactly what it is fitted for, being right on average, which means pulling toward normal. In the meantime,
+TailQM brings cold, wind and 1--3-day heat 0.5--0.8 units closer at every start, being worse in at most 3 of 47, 3 of 23 and 6 of 32 events, and its curves lie above \R{0} at
+every record size (Figure~\ref{fig:ext}). Its gains are not driven by the largest events, as averaging per event instead of per cell gives the same or larger gains (heat at $-7$\,d
++0.33 instead of +0.06\,K; cold +0.85 to +1.09\,K). For heat at $-5$ and $-7$\,d it is inconsistent: most events improve, a few lose several kelvin (Figure~\ref{fig:robust}).
+TailQM-reg differs from TailQM only where the regime was used. The cost of TailQM is 4.0\% higher box-wide RMSE for temperature and 3.5\% for wind.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.9\linewidth]{ext_corrections.png}\\
+\includegraphics[width=0.9\linewidth]{ext_models.png}
+\caption{102 events: mean intensity error against observed exceedance, averaged over starts. Top: \R{0}, PBC, TailQM, TailQM-reg; the tail corrections lie above
+\R{0} for every kind and record size, PBC below. Bottom: \R{0}, \R{1}, \R{4}, \R{5}; \R{1} and \R{5} lie above \R{0} for heat, \R{4} is worst for heat and cold.}
+\label{fig:ext}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.9\linewidth]{ext_robust_corr.png}
+\caption{102 events, one dot per event: change of intensity error against \R{0} for PBC, TailQM and TailQM-reg by start ($>0$ = closer to the record).}
+\label{fig:robust}
+\end{figure}
+
+Hit rate and intensity error are measured only where a record happened, so any method that pushes forecasts outward looks better on them~\cite{lerch2017dilemma}. For this
+reason Table~\ref{tab:fa} adds the cells where a record was \emph{forecast}. It can be observed that \R{0} under-forecasts how often records occur (frequency bias 0.29--0.82).
+TailQM brings the frequency close to 1 for heat and cold and above 1 for wind, but its precision drops by 10--22 points, so CSI improves only slightly (cold, wind) or not at all
+(heat). PBC shows the mirror image: higher precision, far fewer forecast records and lower CSI.
+
+\begin{table}[!htbp]
+\caption{102 events, over each event box and period: precision / frequency bias / CSI of the forecast records (pooled over events). Bold: highest CSI in each column (all values tied for best are bold).}
+\label{tab:fa}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccccc}
+\toprule
+& \multicolumn{3}{c}{Heat} & \multicolumn{3}{c}{Cold} & \multicolumn{3}{c}{Wind} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Start & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d \\
+\midrule
+\R{0} & .85/.82/.62 & .81/.73/.52 & .60/.38/.20 & .80/.70/.49 & .76/.50/.34 & .63/.45/.24 & .70/.64/.37 & .57/.49/.23 & .47/.29/.12 \\
+\R{1} & .85/.82/.62 & .81/.72/.52 & .62/.48/\textbf{.25} & .78/.75/\textbf{.50} & .74/.58/\textbf{.38} & .57/.48/.23 & .69/.67/.38 & .56/.55/.25 & .41/.28/.10 \\
+\R{4} & .86/.80/.62 & .82/.71/.51 & .62/.43/.23 & .80/.68/.48 & .73/.49/.32 & .50/.34/.15 & .70/.63/.37 & .57/.45/.22 & .39/.24/.08 \\
+\R{5} & .84/.86/\textbf{.63} & .78/.81/\textbf{.54} & .58/.49/.24 & .78/.74/\textbf{.50} & .73/.59/.37 & .51/.46/.19 & .64/.82/\textbf{.41} & .48/.72/.25 & .34/.41/.11 \\
+PBC & .84/.84/.62 & .81/.68/.49 & .67/.15/.09 & .73/.74/.45 & .68/.53/.31 & .64/.25/.15 & .73/.55/.35 & .62/.33/.18 & .56/.10/.05 \\
+TailQM & .75/1.05/.62 & .70/.98/.53 & .47/.55/.20 & .62/1.11/.49 & .56/.97/\textbf{.38} & .41/1.00/\textbf{.26} & .51/1.25/.39 & .40/1.13/\textbf{.27} & .28/.79/\textbf{.14} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The ensemble, run on the 14 events, produces record probabilities that beat \R{0}'s yes/no forecast for every kind and start (Brier skill 0.05--0.40) and are the best for cold
+from 3 days out. However, its spread is too small (spread/error 0.69--0.93), and its \emph{mean} is the mildest forecast of all (heat at $-7$\,d $-8.53$ against \R{0}'s
+$-5.18$\,K, hit rate 5\% against 28\%), as averaging members that place the warmest spots differently cancels the peaks. Two gains seen on the 14 events did not replicate on
+102: TailQM-reg's +1.05\,K for heat a week ahead (+0.05 on 102 events) and \R{5}'s +2.1\,m/s for wind a week ahead (+0.25).
+
+
+\subsection{Follow-up checks of the tail correction}
+\label{sec:res-checks}
+As TailQM was the best correction, four further checks were performed. (a) The existing forecasts were re-scored over every land cell-time of the event box during all
+10 days, split into the event period and the days outside it. (b) On the 2016--2019 hindcasts of the 14 case-study boxes, each hindcast was corrected by a TailQM fitted only on
+the \emph{other} years (four folds) and scored over its first 7 days, for seven tail bands from $(0.95,0.99)$ to $(0.70,0.90)$. The rule was fixed beforehand: the band with the
+highest CSI or, when bands are tied within 0.005, the gentlest. (c) Four bands were applied to the 102 events to describe the sensitivity. (d) As TailQM learns how one model's
+forecasts differ from reality, it was refitted on \R{1}'s own hindcasts (\R{1} run from the same 730 start dates of 2018--2019, 2 H100 GPUs, about 8 hours) and applied to \R{1}'s
+forecasts (\R{1}+TailQM).
+
+Discussing the whole-forecast check (a), it can be noticed that TailQM's extra hits and extra false alarms cancel. On the days around the events TailQM about doubles the false
+records for heat (per 1{,}000 land cell-times at $-1$/$-3$/$-7$\,d: 3.0/4.0/3.2 for \R{0}, 6.1/8.2/7.7 for TailQM) and multiplies them by 3--6 for cold and wind; it forecasts
+1.2--1.5 times as many cold records and about 3 times as many wind records as occur on those days. Over all 10 days (Table~\ref{tab:whole}) no TailQM change in CSI is
+consistent, PBC is consistently worse a week ahead for every kind, and \R{5} and \R{1}+TailQM give the only consistent CSI gains a week ahead (heat).
+
+\begin{table}[!htbp]
+\caption{102 events, every land cell-time of each event box over the whole 10-day forecast: frequency bias / CSI of record forecasts. Bold: highest CSI in each column (all values tied for best are bold).
+$^\ast$: CSI change against \R{0} consistent across events.}
+\label{tab:whole}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccccc}
+\toprule
+& \multicolumn{3}{c}{Heat} & \multicolumn{3}{c}{Cold} & \multicolumn{3}{c}{Wind} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Start & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-7$\,d \\
+\midrule
+\R{0} & 0.83/.543 & 0.77/.487 & 0.50/.290 & 0.66/.455 & 0.51/.340 & 0.45/\textbf{.239} & 0.65/.339 & 0.56/.204 & 0.34/.105 \\
+\R{1} & 0.80/.539 & 0.73/.485 & 0.53/.307 & 0.70/\textbf{.470}$^\ast$ & 0.57/.365 & 0.48/.229 & 0.69/.351$^\ast$ & 0.61/.220 & 0.34/.086 \\
+\R{5} & 0.89/\textbf{.547} & 0.85/\textbf{.497} & 0.62/.313$^\ast$ & 0.70/.467$^\ast$ & 0.57/.361$^\ast$ & 0.47/.201$^\ast$ & 0.89/\textbf{.360} & 0.85/.216 & 0.54/.093 \\
+PBC & 0.81/.541 & 0.69/.471 & 0.32/.223$^\ast$ & 0.69/.420 & 0.52/.311 & 0.27/.162$^\ast$ & 0.54/.322 & 0.33/.168$^\ast$ & 0.10/.049$^\ast$ \\
+TailQM & 1.11/.528 & 1.07/.485 & 0.77/.297 & 1.14/.442 & 1.06/.358 & 1.15/.238 & 1.42/.332 & 1.38/\textbf{.225} & 1.03/\textbf{.112} \\
+\R{1}+TailQM & 1.06/.522 & 1.01/.479 & 0.75/\textbf{.316}$^\ast$ & 1.17/.450 & 1.14/\textbf{.378} & 1.11/.226 & 1.42/.336 & 1.48/.219 & 0.94/.096 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Regarding the cross-validation (b), the hindcasts contain enough records for the test (11{,}904 heat, 3{,}877 cold and 4{,}581 wind record cell-times in days 1--7), and the
+results are depicted in Table~\ref{tab:cv}. Uncorrected, \R{0} forecasts only about half as many heat and cold records as occur. TailQM gets the number of cold records exactly
+right (frequency bias 1.00), overshoots for heat (1.19) and badly for wind (2.5), while CSI changes by +0.005 (heat), $-0.040$ (cold) and +0.002 (wind), none of them consistent.
+The band hardly matters, as CSI differs between all seven bands by at most 0.004. Thus, by the rule above the gentlest band $(0.95,0.99)$ was chosen for all three kinds; it also
+has the lowest RMSE of the bands.
+
+\begin{table}[!htbp]
+\caption{Leave-one-year-out test on the 2016--2019 hindcasts of the 14 case-study boxes, lead days 1--7 pooled: hit rate / precision / frequency bias / CSI, and RMSE
+(2\,m temperature for heat and cold, 10\,m wind speed for wind). Bold: highest CSI and lowest RMSE in each column (all values tied for best are bold). None of the CSI changes against uncorrected is consistent across event-years.}
+\label{tab:cv}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
+\toprule
+Band $(a,b)$ & Heat & Cold & Wind & RMSE 2\,m $T$ (K) & RMSE wind (m/s) \\
+\midrule
+Uncorrected \R{0} & .26/.49/0.53/.205 & .32/.69/0.47/\textbf{.281} & .12/.17/0.74/.076 & \textbf{2.22} & \textbf{1.18} \\
+QM (no tail weight) & .40/.31/1.30/\textbf{.211} & .39/.39/1.01/.242 & .26/.09/2.80/.072 & 2.34 & 1.21 \\
+TailQM $(0.95,0.99)$, chosen & .38/.32/1.19/.210 & .39/.39/1.00/.241 & .25/.10/2.54/\textbf{.077} & 2.27 & 1.20 \\
+TailQM $(0.85,0.95)$, default & .40/.31/1.29/\textbf{.211} & .39/.39/1.01/.241 & .26/.10/2.68/.075 & 2.30 & 1.21 \\
+TailQM $(0.70,0.90)$ & .40/.31/1.30/\textbf{.211} & .39/.39/1.01/.242 & .26/.09/2.73/.074 & 2.31 & 1.22 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The band sweep on the test events (c) leads to the same conclusion. With the chosen band the record gains keep about 95\% of their size (heat +0.56/+0.62\,K at $-1$/$-3$\,d,
+cold +0.64 to +0.80\,K, wind +0.37 to +0.61\,m/s, all consistent), false alarms around the events fall by at most 5\%, and the extra box-wide RMSE falls from 4.0\% to 3.0\%
+(temperature) and from 3.5\% to 2.4\% (wind). The false records come from forecasts beyond the model's 99th percentile, which every band corrects fully, so the band cannot reduce
+them. In addition, without the 14 original case studies (88 events) TailQM also improves heat at $-5$ and $-7$\,d consistently (+0.54 and +0.43\,K), so its weak long-lead heat
+result on 102 events comes from a few of the original cases.
+
+Considering the combination with the fine-tuned model (d), Table~\ref{tab:r1tail} compares \R{1}+TailQM with its two parts. TailQM adds its tail stretch to whatever the base
+model does. Where \R{1} is better than \R{0}, the combination beats TailQM alone: for cold at $-1$ to $-5$\,d the gains add almost exactly (at $-3$\,d: \R{1} +0.28, TailQM +0.84,
+together +1.09\,K), and for heat at $-7$\,d it is 0.65\,K better than TailQM alone. Where \R{1} is worse (cold at $-7$\,d, wind at $-5$ and $-7$\,d), it inherits the loss. For
+heat the gains overlap rather than add: \R{1} is already less smooth, so TailQM fitted to its forecasts stretches less, and at $-1$/$-3$\,d the combination is consistently a little
+behind TailQM alone. On the 88 events outside the original 14 it gives the best heat forecast a week ahead of all systems ($-3.87$\,K, against $-4.10$ for \R{1}, $-4.60$ for
+TailQM and $-5.04$ for \R{0}). Against \R{1} it improves the record intensity consistently at every start for cold and wind and at $-1$/$-3$\,d for heat, with no consistent
+change in CSI, and costs 3.3\% box-wide temperature RMSE.
+
+\begin{table}[!htbp]
+\caption{102 events: change of the intensity error against \R{0} (K or m/s; $>0$ = closer to the record). Bold: best value in each column (all values tied for best are bold). $^\ast$: consistent across events.}
+\label{tab:r1tail}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccccccccc}
+\toprule
+& \multicolumn{4}{c}{Heat} & \multicolumn{4}{c}{Cold} & \multicolumn{4}{c}{Wind} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}\cmidrule(lr){10-13}
+Start & $-1$\,d & $-3$\,d & $-5$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-5$\,d & $-7$\,d & $-1$\,d & $-3$\,d & $-5$\,d & $-7$\,d \\
+\midrule
+\R{1} & $-0.03$ & $-0.11$ & +0.09 & \textbf{+1.01}$^\ast$ & +0.11$^\ast$ & +0.28$^\ast$ & +0.17 & $-0.24$ & +0.09$^\ast$ & +0.16$^\ast$ & $-0.25$ & $-0.23$ \\
+TailQM & \textbf{+0.58}$^\ast$ & \textbf{+0.64}$^\ast$ & \textbf{+0.20} & +0.06 & +0.66$^\ast$ & +0.84$^\ast$ & +0.79$^\ast$ & \textbf{+0.81}$^\ast$ & +0.61$^\ast$ & +0.65$^\ast$ & \textbf{+0.60}$^\ast$ & \textbf{+0.45}$^\ast$ \\
+\R{1}+TailQM & +0.45$^\ast$ & +0.36$^\ast$ & +0.06 & +0.71 & \textbf{+0.73}$^\ast$ & \textbf{+1.09}$^\ast$ & \textbf{+0.99}$^\ast$ & +0.34 & \textbf{+0.63}$^\ast$ & \textbf{+0.71}$^\ast$ & +0.24 & +0.14 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Finally, the implementation was verified. The code was re-read line by line and the 102-event results were recomputed independently from the saved per-cell errors, reproducing
+every number and consistency flag of Table~\ref{tab:main}. The fits use only 2016--2019 hindcasts and the ERA5 truth at their times; the regime of TailQM-reg is that of the start
+date, known at forecast time; the effect does not depend on the time of day (heat gains of 0.29--0.42\,K at each of the four synoptic hours). The band was made a parameter whose
+default reproduces every earlier result exactly, and the whole-forecast check reproduces the event-period precision of Table~\ref{tab:fa}.
 
 % =====================================================================
-\section{Discussion and conclusions}
+\section{Conclusions and future prospects}
 \label{sec:conclusions}
+The current paper presents a study of whether physics or statistics can fix the underestimation of record-breaking extremes by an AI weather model, and provides an evaluation
+of the follow-up approaches that target the tails and the smoothing.
 
-\paragraph{Record extremes are a problem of the tails and of smoothing, not of global balance.}
-\emph{Corrections toward the mean fail} because they are trained on ordinary days to minimise average error: for an uncertain forecast the optimal move is toward the normal,
-the wrong direction for a record. On 102 events PBC worsens heat records a week ahead in 41 of 47 events. \emph{Corrections of the distribution work}: quantile mapping of the
-tails, learned from the same hindcasts, brings cold, wind and short-range heat forecasts 0.5--0.8 units closer to the records in nearly every event. The difference is only
-\emph{what} is matched, the mean or the spread.
-\emph{Global constraints do not help} because a record is a regional anomaly: balancing global dry-air mass, water or energy changes global totals by tiny amounts
-(ERA5 itself is out of balance by 0.0004--0.2\% on these levels) and says nothing about \emph{where} heat or wind concentrates. Mass and moisture conservation are
-cheap and even fix a moistening drift, but act on the wrong scale. \emph{Energy conservation hurts} because it forces the budget to agree with the model's own predicted
-fluxes, so any flux bias is pushed into the temperature every 6\,h; Sha et al.\ trained FuXi with the fluxes from the start, whereas we added them to a finished model.
+The description of the obtained results suggests that neither the PBC-inspired correction nor the conservation schemes reduce GraphCast\_small's underestimation of records.
+First of all, global conservation acts on the wrong scale: one factor per step for the whole planet cannot single out a regional anomaly, and the schemes never touch the
+near-surface fields that define the records. Mass and moisture conservation are free and remove a real moistening drift, whereas energy conservation needs reliable fluxes
+first. Furthermore, a correction toward the mean fails because, fitted to mostly ordinary days, it pulls uncertain forecasts toward normal. In the meantime, what helps acts on
+the tails or on the model's own weights: tail quantile mapping for cold, wind and short-range heat, fine-tuning for heat a week ahead, and the two together for cold.
 
-\paragraph{Smoothing.}
-Squared-error training rewards exactly the smoothing that hides extremes, and every result is consistent with this. Fine-tuning that blurred less brought heat forecasts 1\,K closer a week ahead,
-the only method that does so on 102 events. A loss that removes the reward for smoothing (\R{5}) gives the most detailed forecasts and the best short-range wind, and the ensemble
-\emph{mean}, an explicit average over uncertainty, is the mildest forecast of all. Sharpness alone is not enough for heat: heatwaves are large-scale air masses whose
-intensity the model underestimates as a whole, which more detail does not fix.
+Considering the tail correction in particular, it should be prioritised as the most effective post-processing among those tested. Its gains are present in nearly every event,
+it needs no retraining, and its one setting is insensitive and was chosen on years outside the test. However, its extra hits are matched by extra false alarms, so its CSI equals
+\R{0}'s over whole forecasts and on independent hindcasts, and for wind it forecasts several times too many records. Thus, it calibrates how strong and how frequent records are
+rather than detecting them, and how well records are located is still decided by the model itself.
 
-\paragraph{The trade-off.}
-Every method that gets closer to records costs a few percent of everyday squared error (TailQM +3--5\% box-wide, \R{5} +4--6\% at 3--7 days), because it accepts
-the double penalty that smooth forecasts avoid. Which forecast is ``better'' therefore depends on the score: standard squared-error scores favour the forecasts that
-underestimate records.
+The study is supported by several design choices: a clean separation of years, control runs that isolate one factor at a time, paired comparisons with a bootstrap over events
+and a replication on six times more events, checks of side effects on ordinary weather, and a choice of the only tuned setting without the test set. However, several
+assumptions are made in the research. To begin with, events were selected because a record occurred, which favours methods that push forecasts outward~\cite{lerch2017dilemma};
+the false alarms were counted near the event regions and seasons, and dates far from any event were not tested. In addition, ERA5 at 1$^\circ$ is itself smooth, only one small
+model and three test years are used, and records are defined against the model's own training period. Furthermore, the hindcast samples are small (60 or 30 per start), so the
+outer quantiles rest on few values; TailQM pools neighbouring cells and the steps of a day; the schemes were adapted to pressure levels and added by a short fine-tune; PBC is
+a deterministic short-range adaptation; \R{5}'s loss is an approximation with an untuned weight; and the ensemble perturbs only the start and was run on the 14 events. Finally,
+the tail band was chosen in the regions of the 14 case studies, and \R{1}+TailQM was fitted on two hindcast years only.
 
-\paragraph{Conclusion.}
-Neither the PBC-inspired correction nor Sha et al.'s conservation schemes reduce GraphCast\_small's underestimation of record-breaking extremes. Mass and moisture
-conservation can be added at no cost in skill where physical consistency matters; energy conservation needs reliable fluxes first. What helps targets the tails or
-the smoothing: tail quantile mapping for cold, wind and short-range heat, less-smoothing training for heat a week ahead, and ensembles for record warnings.
-For practice, the cheapest effective step is the tail correction, which needs no retraining.
+Considering the future prospects of the work, several ideas could be realised and tested. Firstly, a tail correction with a weaker shift in the far tail could trade hits
+against false alarms in a controlled way. Secondly, conservation schemes aimed specifically at extremes, such as local (per-column) budgets or constraints on the near-surface energy balance, should be considered
+in place of the global ones. In addition,
+generative ensembles such as GenCast~\cite{price2025gencast}, whose members are sharp by construction, should probably be considered.
 
-\paragraph{Limitations.}
-One small model at 1$^\circ$ and three test years; ERA5 is itself a smoothed reanalysis, and station records can be more extreme. The PBC-inspired correction is a deterministic,
-short-range adaptation and does not test Guan et al.'s published subseasonal method. The schemes were adapted to pressure levels (so mass conservation amounts to fixed global
-water vapour) and added by fine-tuning (5{,}500 steps on years the model already knew) rather than training from scratch. \R{5}'s loss is a grid approximation of Subich et al.'s
-spherical-harmonic AMSE, and its weight was not tuned. The ensemble perturbs only the starting state of a deterministic model. On the extended set the corrections were learned
-from two years of hindcasts and \R{2}, \R{3} and the ensemble were not re-run.
-
-% =====================================================================
-\section{Prospects}
-\label{sec:prospects}
-The follow-ups covered the prospects within the scope of GraphCast verification. What remains, in order of how directly the results support it:
-\begin{enumerate}[leftmargin=*]
-  \item \textbf{Combine what works}: tail quantile mapping applied to \R{1}'s or \R{5}'s forecasts, and \R{5} with the mass scheme (keeping the sharpness without the moisture drift).
-  \item \textbf{Long-range heat}: the open problem. Losses that weight warm anomalies, or tail corrections that use the forecast's large-scale pattern rather than the regime at the start.
-  \item \textbf{Scores that do not reward smoothing}: verify and select models with distribution- or tail-aware scores, since squared error favours under-forecasting records.
-  \item \textbf{Generative ensembles} such as GenCast~\cite{price2025gencast}, whose members are sharp and whose spread comes from the model, not only from the start.
-  \item \textbf{Inputs and resolution}: soil moisture (dry soils amplify heat), oversampled extreme days, jointly trained fluxes and the 0.25$^\circ$ GraphCast.
-\end{enumerate}
-
-\begin{ack}
-Computations were run on the MBZUAI shared H100 cluster (one 6\,h forecast step takes 0.06\,s on an H100), Google Colab and a laptop. All code, scripts per phase, SLURM jobs and offline tests are in the project repository \texttt{graphcast-extremes}; its README lists the exact commands. We thank the authors of GraphCast, WeatherBench~2 and ARCO-ERA5 for making
-their models and data openly available.
-\end{ack}
+\section*{Acknowledgments}
+Computations were performed on the MBZUAI H100 cluster, Google Colab and a laptop. Code, SLURM jobs and tests are stored in the repository \texttt{graphcast-extremes}.
+The authors of GraphCast, WeatherBench~2 and ARCO-ERA5 are thanked for open models and data.
 
 \bibliographystyle{plainnat}
 \bibliography{refs}
-
-\appendix
-\section{Supplementary material for the extended event set}
-\label{app:ext}
-
-\begin{table}[h]
-\caption{The extended set: events per year and kind (2020 includes the 14 original case studies; 96 of the 102 events are record-shattering).}
-\label{tab:extset}
-\centering\small
-\begin{tabular}{lcccc}
-\toprule
-Year & Heat & Cold & Wind & Total \\
-\midrule
-2020 & 17 & 8 & 12 & 37 \\
-2021 & 15 & 7 & 10 & 32 \\
-2022 & 15 & 8 & 10 & 33 \\
-\midrule
-Total & 47 & 23 & 32 & 102 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\begin{table}[h]
-\caption{Isolation Forest fitted on each year's own events vs.\ on 2020's (``fixed yardstick''): number of record-shattering events, how many both agree on,
-and how many of the events chosen for the extended set are record-shattering under the 2020 yardstick too.}
-\label{tab:yardstick}
-\centering\small
-\begin{tabular}{llcccccc}
-\toprule
-Year & Kind & Events & Own fit & 2020 yardstick & Both & Chosen & Chosen, also 2020 yardstick \\
-\midrule
-2021 & cold & 114 & 10 & 24 & 10 & 7 & 7 \\
-2021 & heat & 804 & 67 & 66 & 62 & 15 & 15 \\
-2021 & wind & 271 & 25 & 31 & 25 & 10 & 10 \\
-2022 & cold & 148 & 13 & 21 & 12 & 8 & 8 \\
-2022 & heat & 667 & 51 & 48 & 45 & 15 & 15 \\
-2022 & wind & 273 & 25 & 27 & 25 & 10 & 10 \\
-\midrule
-\multicolumn{3}{l}{All} & 191 & 217 & 179 & 65 & 65 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\begin{figure}[h]
-\centering
-\includegraphics[width=0.75\linewidth]{events_2021_map.png}
-\caption{Centres of the DBSCAN events of 2021 (same settings as 2020), with the regime sectors.}
-\label{fig:events2021}
-\end{figure}
-
-\begin{figure}[h]
-\centering
-\includegraphics[width=0.8\linewidth]{ext_sharpness.png}
-\caption{Sharpness in the 102 event boxes for \R{0}, \R{1} and \R{5}. \R{0} smooths much less here than in the 14 original boxes; \R{5} keeps the most detail, especially for wind.}
-\label{fig:ext_sharp}
-\end{figure}
 
 \end{document}

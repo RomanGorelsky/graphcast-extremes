@@ -18,7 +18,9 @@ by lead day. Heat, cold and wind are scored in every box (a record of any kind c
 
 Writes results/.../phase8/crossval_counts<tag>.csv, crossval_summary<tag>.csv,
 crossval_csi_vs_raw<tag>.csv and prints, per kind, the band with the highest CSI over
-lead days 1-7 (the choice to carry to the test events with 71_tail_correction.py).
+lead days 1-7, or, when bands are tied within --tol, the gentlest of them (fewest
+false alarms, lowest RMSE) - the choice to carry to the test events with
+71_tail_correction.py.
 
     python scripts/76_tailqm_crossval.py                         # 14-event boxes, 2016-2019 (4 folds)
     python scripts/76_tailqm_crossval.py --max-events 2          # quick check first
@@ -44,7 +46,7 @@ def parse_band(s: str):
 
 
 def calendar_gap(a: pd.Timestamp, b: pd.Timestamp) -> int:
-    d = abs(a.dayofyear - b.dayofyear)
+    d = abs(a.day_of_year - b.day_of_year)
     return min(d, 365 - d)
 
 
@@ -62,6 +64,8 @@ def main():
     ap.add_argument("--radius", type=int, default=1)
     ap.add_argument("--max-events", type=int, default=None)
     ap.add_argument("--bootstrap", type=int, default=1000)
+    ap.add_argument("--tol", type=float, default=0.005,
+                    help="bands within this CSI of the best count as tied; the gentlest tied band is chosen")
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
     bands = {f"TailQM_{s}": parse_band(s) for s in a.bands}
@@ -157,17 +161,19 @@ def main():
             br.append(dict(kind=kind, label=lab, **r))
             print(f"  {kind:4s} {lab:16s} {r['diff']:+.4f} [{r['ci_low']:+.4f}, {r['ci_high']:+.4f}]"
                   f"{'  consistent' if r['consistent'] else ''}")
-        x = s7[(s7.kind == kind) & s7.label.isin(list(bands))]
-        choice[kind] = x.sort_values("csi", ascending=False).iloc[0]
+        x = s7[(s7.kind == kind) & s7.label.isin(list(bands))].set_index("label").loc[list(bands)]
+        tied = x[x.csi >= x.csi.max() - a.tol]                  # --bands are listed gentlest first
+        choice[kind] = tied.iloc[0].rename(tied.index[0])
     pd.DataFrame(br).to_csv(OUT / f"crossval_csi_vs_raw{a.tag}.csv", index=False)
 
-    print("\n=== chosen band per kind (highest CSI over lead days 1-7, decided on 2016-2019 only):")
+    print(f"\n=== chosen band per kind (gentlest band within {a.tol} of the highest CSI over lead days 1-7, "
+          f"decided on 2016-2019 only):")
     for kind, r in choice.items():
-        print(f"  {kind:4s} {r.label}: CSI {r.csi:.3f}, hit rate {r.pod:.3f}, precision {r.precision:.3f}, "
+        print(f"  {kind:4s} {r.name}: CSI {r.csi:.3f}, hit rate {r.pod:.3f}, precision {r.precision:.3f}, "
               f"frequency bias {r.freq_bias:.2f}")
-    ub_t = bands[choice["heat"].label][0]
-    lb_t = bands[choice["cold"].label][1]
-    ub_w = bands[choice["wind"].label][0]
+    ub_t = bands[choice["heat"].name][0]
+    lb_t = bands[choice["cold"].name][1]
+    ub_w = bands[choice["wind"].name][0]
     print("\nto apply them once to the test events:")
     print(f"  EXTREMES_SET=ext python scripts/71_tail_correction.py --methods TailQM --model {a.model} "
           f"--upper {ub_t[0]} {ub_t[1]} --lower {lb_t[0]} {lb_t[1]} --wind-upper {ub_w[0]} {ub_w[1]} --tag _cv")

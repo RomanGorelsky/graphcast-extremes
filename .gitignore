@@ -14,3 +14,5 @@ results/**/*.zarr
 results/**/*.csv.gz
 results/**/yearly/
 slurm/logs/
+paper/short/main.pdf
+/paper/short
